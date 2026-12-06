@@ -1,4 +1,4 @@
-PROMAXIS v4.9.3
+PROMAXIS v4.10.1
 ================
 
 Files (upload ALL of them into the same folder, e.g. your GitHub Pages repo):
@@ -148,3 +148,37 @@ NEW IN 4.9.3  -  automatic reconnect, one button, no pop-up anywhere
   Google Cloud    : nothing new to set. The redirect address (https://nailsandwood.github.io/promaxis-app/ , slash at the end) must be under
                     Authorized redirect URIs, as in 4.9.2.
   Data safety     : nothing in how memos, products, accounts, stock, backups, snapshots or the Drive merge work was changed - only the Google sign-in part.
+
+
+NEW IN 4.10.0  -  separate Product Details for Promotional Sales and for Sales Target
+  Sidebar         : "Product Details" is now two groups:  PROMO PRODUCT DETAILS (for Promotional Sales)  and  TARGET PRODUCT DETAILS (for Sales Target),
+                    each with the same four businesses. Every screen has a coloured chip at the top telling you which list you are in.
+  Two lists       : each business now has two separate product lists. Adding, editing, deleting, importing, Data Transfer, Print/PDF and Excel on one list never touches the other.
+  First start     : the Sales Target list starts as an exact COPY of your current list (same products, prices, stock, promo amounts) so nothing is empty and no old memo loses its product.
+                    The Promotional list is exactly what you had before. From then on they are independent - delete or edit what you do not need in each.
+                    (The copies get fixed ids, so if you open the app on two PCs the cloud sync never doubles them.)
+  Memos           : a Promotional Sales memo uses the Promo list; a Sales Target memo uses the Target list. This decides:
+                    - the product choices when you add/edit a memo, and the price used for the memo total
+                    - which list's stock goes down when a memo is saved (and comes back if the memo is deleted)
+                    - the Promo ৳/unit (Salesperson) and (Contractor) amounts used in all reports
+                    - "Achieved": Promo list = promotional memos; Target list = the memos that count toward the target (same rule as the Sales Target account, i.e. the session period)
+  So a rate changed in the Target list no longer changes any Promotional Sales memo, and the other way round.
+  Analytics       : "Products not sold" follows the Promotional / Target switch. Dashboard low-stock shows both lists ("(Target)" is marked).
+  Back Up         : JSON backup, Drive sync and "Save backup to Drive" include the Target lists. Excel backup has a new sheet "Target Products".
+                    Restore from Excel: choose "Sales Target Product Details (Excel)" to fill the Target list.
+  Recycle Bin / Audit : a deleted product goes back to the list it came from; Audit Log marks Target-list changes with [Sales Target list].
+  Not changed     : memos, salesmen, targets, sessions, accounts and the Google sign-in are untouched.
+  Note            : stock is now counted per list, so the same item has one quantity in each list.
+
+
+NEW IN 4.10.1  -  Promotional memos pulled into Sales Target use the TARGET Product Details
+  When a Session Period is set (Settings), the Promotional Sales memos dated inside it are counted by Sales Target automatically (as before).
+  Now, for Sales Target, those memos take their per-unit amounts (Salesperson and Contractor promo) from TARGET PRODUCT DETAILS (green list),
+  not from PROMO PRODUCT DETAILS (yellow list). The amounts are SAVED on the memo the first time it is pulled in (a hidden "tsnap" note on the memo),
+  so changing a rate in the Target list later never changes a memo that was already pulled in.
+  - Promotional Sales screens/reports keep using the Promo list for the same memo (nothing changes there).
+  - Memos entered directly on the Sales Target side keep following the live Target list, as in 4.10.0.
+  - The memo itself is not copied or duplicated, its total and stock are untouched, and nothing is written to the Audit Log for this.
+  - It happens by itself: when the app starts, when you set or change a Session Period, and when memos or Target products are saved.
+  - If a memo's Model No. is not in the Target list yet, Sales Target counts 0 promo for that line until you add it; it is saved automatically as soon as it exists.
+  - Affects: Sales Target account screens, Report (Sales Target), Summary (Sales Target), Print/PDF/Excel from those screens, Analytics (Sales Target), incentive slabs.

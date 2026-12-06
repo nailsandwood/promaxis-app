@@ -669,7 +669,7 @@ td.sel-cell input, th.sel-cell input{width:19px; height:19px; cursor:pointer; ve
 (function(){
 "use strict";
 
-const APP_VERSION = "4.9.3";
+const APP_VERSION = "4.10.1";
 
 const BUSINESSES = [
   {key:"nails_wood",     name:"Nails & Wood"},
@@ -1071,7 +1071,7 @@ function saveSettings(s){ Store.set('settings', s); applyTheme(s); }
    Amanat Traders'. This still lives on the Settings page, just stored and
    configured per business instead of once for the whole app. */
 function getSessionPeriod(bizKey){ return Store.get('session_'+bizKey, {from:'', to:''}); }
-function saveSessionPeriod(bizKey, from, to){ Store.set('session_'+bizKey, {from:from||'', to:to||''}); }
+function saveSessionPeriod(bizKey, from, to){ Store.set('session_'+bizKey, {from:from||'', to:to||''}); scheduleSnap(); }
 
 /* ---------------- Theme packs ---------------- */
 const THEME_PACKS = {
@@ -1181,15 +1181,31 @@ const ringPct = p => Math.max(0, Math.min(100, Number(p)||0));       /* what the
    to know what was added, edited or removed. */
 const _shadow = {};
 const shadowMap = list => new Map((list||[]).map(r=>[r.id, JSON.stringify(r)]));
+/* v4.10: Sales Target has its OWN Product Details. The first time, it starts as a copy of the current list (same products, prices, stock).
+   Copies get a fixed id ("t_"+id), so every PC makes identical copies and the cloud merge can never double them. Nothing is ever deleted here. */
+function seedTargetProducts(){
+  try{
+    if(Store.get('tproducts_seeded', null)) return;
+    BUSINESSES.forEach(b=>{
+      const have = Store.get('tproducts_'+b.key, null);
+      if(Array.isArray(have) && have.length) return;
+      const from = getProducts(b.key);
+      if(!from.length) return;
+      Store.set('tproducts_'+b.key, from.map(p=>({...p, id:'t_'+p.id})));
+    });
+    Store.set('tproducts_seeded', new Date().toISOString());
+  }catch(e){}
+}
 function rebuildShadows(){
   BUSINESSES.forEach(b=>{
     _shadow['sales_'+b.key] = shadowMap(getSales(b.key));
     _shadow['products_'+b.key] = shadowMap(getProducts(b.key));
+    _shadow['tproducts_'+b.key] = shadowMap(getProducts(b.key, 'target'));
   });
 }
 function ensureIds(){
   BUSINESSES.forEach(b=>{
-    ['sales_','products_'].forEach(pre=>{
+    ['sales_','products_','tproducts_'].forEach(pre=>{
       const k = pre+b.key, l = Store.get(k, null);
       if(!Array.isArray(l)) return;
       let ch = false;
@@ -1274,6 +1290,7 @@ function auditDiff(bizKey, d, kind, opts){
     d.removed.slice(0,L).forEach(r=>rows.push({act:'delete', biz:bizKey, txt:desc(r)+' → Recycle Bin', det:{k:kind, old:snap(r), lbl:opts.label||''}}));
     if(d.removed.length>L) rows.push({act:'delete', biz:bizKey, txt:`…and ${d.removed.length-L} more ${noun} deleted`});
   }
+  if(kind==='product' && opts && opts.side==='target') rows.forEach(r=>{ if(r.txt) r.txt = '[Sales Target list] '+r.txt; });
   auditAdd(rows);
 }
 
@@ -1281,7 +1298,7 @@ function auditDiff(bizKey, d, kind, opts){
 const TRASH_KEEP_DAYS = 60;
 function trashAdd(type, biz, recs, meta){
   const bin = Store.get('trash', []);
-  const item = {id:uid(), ts:new Date().toISOString(), dev:deviceName(), type, biz, label:(meta&&meta.label)||'', stockRestored:!!(meta&&meta.stockRestored), recs};
+  const item = {id:uid(), ts:new Date().toISOString(), dev:deviceName(), type, biz, label:(meta&&meta.label)||'', stockRestored:!!(meta&&meta.stockRestored), side:(meta&&meta.side)||'', recs};
   bin.push(item);
   while(bin.length > 400){ const gone = bin.shift(); tombAdd([gone.id]); }
   Store.set('trash', bin);
@@ -1309,7 +1326,7 @@ function restoreTrashItem(tid){
     if(addedSm) saveSalesmen(it.biz, sm);
     saveSales(it.biz, getSales(it.biz).concat(recs), {noStock: !it.stockRestored, silent:true});
   } else {
-    saveProducts(it.biz, getProducts(it.biz).concat(recs), {silent:true});
+    saveProducts(it.biz, getProducts(it.biz, it.side).concat(recs), {silent:true, side:it.side});
   }
   Store.set('trash', Store.get('trash', []).filter(x=>x.id!==tid));
   tombAdd([tid]);
@@ -1351,7 +1368,7 @@ function accStock(prods, items, sign, map){
 }
 function lowLevel(p){ return Number(p.minStock)>0 ? Number(p.minStock) : stockCfg().low; }
 function isLowStock(p){ return (Number(p.quantity)||0) <= lowLevel(p); }
-function stockApply(bizKey, prods, dm){
+function stockApply(bizKey, prods, dm, side){
   const crossed = [];
   if(!dm.size) return crossed;
   prods.forEach(p=>{
@@ -1360,8 +1377,8 @@ function stockApply(bizKey, prods, dm){
     p.quantity = Math.round((before + d)*1000)/1000;
     if(d<0 && p.quantity <= th && before > th) crossed.push(p);
   });
-  Store.set('products_'+bizKey, prods);
-  _shadow['products_'+bizKey] = shadowMap(prods);   /* stock moves are bookkeeping, not an edit — kept out of audit/bin */
+  Store.set(prodKey(bizKey, side), prods);
+  _shadow[prodKey(bizKey, side)] = shadowMap(prods);   /* stock moves are bookkeeping, not an edit — kept out of audit/bin */
   return crossed;
 }
 
@@ -1378,11 +1395,12 @@ function saveSales(bizKey, list, opts){
   if(opts.skipFx) return;
   let stockRestored = false;
   if(!opts.noStock && stockCfg().auto){
-    const prods = getProducts(bizKey), dm = new Map();
-    d.added.forEach(e=>accStock(prods, e.items, -1, dm));
-    d.changed.forEach(c=>{ accStock(prods, c.old.items, +1, dm); accStock(prods, c.now.items, -1, dm); });
-    if(!opts.noStockRestore && d.removed.length){ d.removed.forEach(e=>accStock(prods, e.items, +1, dm)); stockRestored = true; }
-    const crossed = stockApply(bizKey, prods, dm);
+    const sides = {promo:{prods:getProducts(bizKey,'promo'), dm:new Map()}, target:{prods:getProducts(bizKey,'target'), dm:new Map()}};
+    const S = e => sides[sideOf(e)];
+    d.added.forEach(e=>accStock(S(e).prods, e.items, -1, S(e).dm));
+    d.changed.forEach(c=>{ accStock(S(c.old).prods, c.old.items, +1, S(c.old).dm); accStock(S(c.now).prods, c.now.items, -1, S(c.now).dm); });
+    if(!opts.noStockRestore && d.removed.length){ d.removed.forEach(e=>accStock(S(e).prods, e.items, +1, S(e).dm)); stockRestored = true; }
+    const crossed = [].concat(stockApply(bizKey, sides.promo.prods, sides.promo.dm, 'promo'), stockApply(bizKey, sides.target.prods, sides.target.dm, 'target'));
     if(crossed.length && stockCfg().alerts) toast('⚠ Low stock: '+crossed.slice(0,3).map(p=>`${p.productName} ${p.modelNumber} (${p.quantity} left)`).join(', ')+(crossed.length>3?` +${crossed.length-3} more`:''), 'danger');
   }
   if(d.removed.length){
@@ -1390,11 +1408,16 @@ function saveSales(bizKey, list, opts){
     if(!opts.noTrash) _lastTrashId = trashAdd('sale', bizKey, d.removed, {label:opts.label, stockRestored});
   }
   if(!opts.silent) auditDiff(bizKey, d, 'sale', opts);
+  scheduleSnap();
 }
-function getProducts(bizKey){ return Store.get('products_'+bizKey, []); }
+/* v4.10: two product lists per business.  side 'promo' (default) = the original list "products_<biz>" (Promotional Sales);
+   side 'target' = "tproducts_<biz>" (Sales Target). A memo uses the list of its own side (memo.source==='target' -> target). */
+const prodKey = (bizKey, side) => (side==='target' ? 'tproducts_' : 'products_') + bizKey;
+const sideOf = e => (e && e.source==='target') ? 'target' : 'promo';
+function getProducts(bizKey, side){ return Store.get(prodKey(bizKey, side), []); }
 function saveProducts(bizKey, list, opts){
   opts = opts || {};
-  const key = 'products_'+bizKey;
+  const key = prodKey(bizKey, opts.side);
   const d = diffList(key, list);
   Store.set(key, list);
   _shadow[key] = shadowMap(list);
@@ -1402,13 +1425,14 @@ function saveProducts(bizKey, list, opts){
   if(opts.skipFx) return;
   if(d.removed.length){
     tombAdd(d.removed.map(r=>r.id));
-    if(!opts.noTrash) _lastTrashId = trashAdd('product', bizKey, d.removed, {label:opts.label});
+    if(!opts.noTrash) _lastTrashId = trashAdd('product', bizKey, d.removed, {label:opts.label, side:opts.side});
   }
   if(!opts.silent) auditDiff(bizKey, d, 'product', opts);
+  if(opts.side==='target') scheduleSnap();
 }
 function lowStockList(){
   const out = [];
-  BUSINESSES.forEach(b=>getProducts(b.key).forEach(p=>{ if(isLowStock(p)) out.push({biz:b.key, p}); }));
+  BUSINESSES.forEach(b=>['promo','target'].forEach(sd=>getProducts(b.key, sd).forEach(p=>{ if(isLowStock(p)) out.push({biz:b.key, p, side:sd}); })));
   return out.sort((a,b)=>(Number(a.p.quantity)||0)-(Number(b.p.quantity)||0));
 }
 
@@ -1416,12 +1440,50 @@ function lowStockList(){
    Product Details holds a per-unit promo amount for the Contractor (ctQty),
    just like the Salesperson one. A memo can optionally name its contractor,
    so promo can be totalled per contractor. */
-function itemCtPromo(bizKey, item){
-  const p = productFor(getProducts(bizKey), item);
+function itemCtPromo(bizKey, item, side){
+  const p = productFor(getProducts(bizKey, side), item);
   return p ? (Number(p.ctQty)||0) * (Number(item.qty)||0) : 0;
 }
-function entryCtPromo(bizKey, e){ return (e.items||[]).reduce((a,it)=>a+itemCtPromo(bizKey,it),0); }
-function bizHasCtPromo(bizKey){ return getProducts(bizKey).some(p=>Number(p.ctQty)>0); }
+/* v4.10.1 - Sales Target view of a Promotional memo.
+   A Promotional Sales memo that falls inside a business's Sales Target period is counted by Sales Target (orange). From that moment the
+   per-unit amounts used by Sales Target come from TARGET Product Details (green), and they are SAVED on the memo (memo.tsnap) the first time
+   it is pulled in - so later rate changes in the Target list never alter it. Promotional Sales (red) keeps using Promo Product Details (yellow). */
+let _ctxTarget = false;                              /* set by route(): a Sales Target screen is on show */
+const ctxOf = c => c ? c : (_ctxTarget ? 'target' : 'promo');
+function targetRates(bizKey, entry, item){
+  const sn = entry.tsnap && entry.tsnap.items && entry.tsnap.items[item.id];
+  if(sn && sn.m===String(item.modelNumber||'') && sn.n===String(item.productName||'')) return sn;
+  const p = productFor(getProducts(bizKey, 'target'), item);
+  return p ? {sp:Number(p.spQty)||0, ct:Number(p.ctQty)||0} : {sp:0, ct:0};
+}
+let _tsnapTimer = null;
+function scheduleSnap(){ clearTimeout(_tsnapTimer); _tsnapTimer = setTimeout(snapshotTargetMemos, 400); }
+function snapshotTargetMemos(){
+  try{
+    BUSINESSES.forEach(b=>{
+      const per = getSessionPeriod(b.key); if(!per.from) return;
+      const prods = getProducts(b.key, 'target'); if(!prods.length) return;
+      const list = getSales(b.key); let changed = false;
+      list.forEach(e=>{
+        if(e.source==='target' || !inTargetPeriod(b.key, e)) return;
+        const cur = (e.tsnap && e.tsnap.items) || {}, next = {}; let diff = false;
+        (e.items||[]).forEach(it=>{
+          const m = String(it.modelNumber||''), n = String(it.productName||''), old = cur[it.id];
+          if(old && old.m===m && old.n===n){ next[it.id] = old; return; }
+          const p = productFor(prods, it);
+          if(p){ next[it.id] = {m, n, sp:Number(p.spQty)||0, ct:Number(p.ctQty)||0, pr:Number(p.price)||0}; diff = true; }
+        });
+        if(diff){ e.tsnap = {at:new Date().toISOString(), items:next}; changed = true; }
+      });
+      if(changed) saveSales(b.key, list, {skipFx:true});    /* plain save: no stock move, no audit line */
+    });
+  }catch(err){}
+}
+function entryCtPromo(bizKey, e, ctx){
+  if(e.source!=='target' && ctxOf(ctx)==='target') return (e.items||[]).reduce((a,it)=>a+targetRates(bizKey,e,it).ct*(Number(it.qty)||0),0);
+  return (e.items||[]).reduce((a,it)=>a+itemCtPromo(bizKey,it,sideOf(e)),0);
+}
+function bizHasCtPromo(bizKey){ return ['promo','target'].some(sd=>getProducts(bizKey, sd).some(p=>Number(p.ctQty)>0)); }
 
 /* ---------------- Target pace ---------------- */
 function paceInfo(bizKey, achieved, target){
@@ -1480,9 +1542,12 @@ function paceStatLabelHtml(bk, st){
   return `<div class="stat-label">⏱ On pace for ${pc.projPct}%${(pc.perDay>0 && st.pct<100) ? ' · needs '+fmtMoney(pc.perDay)+'/day' : ''}</div>`;
 }
 
-function achievedQtyForProduct(bizKey, product){
+function achievedQtyForProduct(bizKey, product, side){
   let sum = 0;
-  getSales(bizKey).forEach(e=> (e.items||[]).forEach(it=>{ if(it.modelNumber===product.modelNumber) sum += Number(it.qty)||0; }));
+  getSales(bizKey).forEach(e=>{
+    if(side==='target' ? !inTargetPeriod(bizKey, e) : e.source==='target') return;
+    (e.items||[]).forEach(it=>{ if(it.modelNumber===product.modelNumber) sum += Number(it.qty)||0; });
+  });
   return sum;
 }
 
@@ -1493,8 +1558,8 @@ function setTarget(bizKey, name, amount){ const t = getTargets(bizKey); t[name] 
 
 /* Promotional value of a single line item — qty × the product's per-unit
    promo amount (the "Promo — Salesperson" field on Product Details). */
-function itemPromoAmount(bizKey, item){
-  const products = getProducts(bizKey);
+function itemPromoAmount(bizKey, item, side){
+  const products = getProducts(bizKey, side);
   /* Prefer an exact model match; if no model was picked for this line, fall
      back to the product name so the promo value is still added. */
   let prod = item.modelNumber ? products.find(p=>p.modelNumber===item.modelNumber) : null;
@@ -1502,8 +1567,9 @@ function itemPromoAmount(bizKey, item){
   const perUnit = prod ? (Number(prod.spQty)||0) : 0;
   return perUnit * (Number(item.qty)||0);
 }
-function entryPromoAmount(bizKey, entry){
-  return (entry.items||[]).reduce((a,it)=>a+itemPromoAmount(bizKey,it),0);
+function entryPromoAmount(bizKey, entry, ctx){
+  if(entry.source!=='target' && ctxOf(ctx)==='target') return (entry.items||[]).reduce((a,it)=>a+targetRates(bizKey,entry,it).sp*(Number(it.qty)||0),0);
+  return (entry.items||[]).reduce((a,it)=>a+itemPromoAmount(bizKey,it,sideOf(entry)),0);
 }
 /* Full stats for one salesman's account within one business */
 function inDateRange(entry, dateFrom, dateTo){
@@ -1577,14 +1643,14 @@ function salesmanStats(bizKey, name, dateFrom, dateTo){
   const periodEntries = all.filter(e=>inTargetPeriod(bizKey, e) && inRange(e));
   const total = promoOnly.reduce((a,e)=>a+(Number(e.total)||0),0);
   const periodTotal = periodEntries.reduce((a,e)=>a+(Number(e.total)||0),0);
-  const periodPromo = periodEntries.reduce((a,e)=>a+entryPromoAmount(bizKey,e),0);
-  const promo = promoOnly.reduce((a,e)=>a+entryPromoAmount(bizKey,e),0);
+  const periodPromo = periodEntries.reduce((a,e)=>a+entryPromoAmount(bizKey,e,'target'),0);
+  const promo = promoOnly.reduce((a,e)=>a+entryPromoAmount(bizKey,e,'promo'),0);
   const promoQty = promoOnly.reduce((a,e)=>a+(e.items||[]).reduce((s2,it)=>s2+(Number(it.qty)||0),0),0);
   const target = getTarget(bizKey, name);
   const pct = target ? Math.round(periodTotal/target*100) : 0;
   const promoPct = target ? Math.round(periodPromo/target*100) : 0;
-  const ctPromo = promoOnly.reduce((a,e)=>a+entryCtPromo(bizKey,e),0);
-  const periodCtPromo = periodEntries.reduce((a,e)=>a+entryCtPromo(bizKey,e),0);
+  const ctPromo = promoOnly.reduce((a,e)=>a+entryCtPromo(bizKey,e,'promo'),0);
+  const periodCtPromo = periodEntries.reduce((a,e)=>a+entryCtPromo(bizKey,e,'target'),0);
   const incentive = calcIncentive(bizKey, {pct, periodTotal, periodPromo});
   return {name, count:promoOnly.length, periodCount:periodEntries.length, total, periodTotal, periodPromo, promo, promoQty, target, pct, promoPct, ctPromo, periodCtPromo, incentive};
 }
@@ -2092,6 +2158,13 @@ function downloadFullBackupExcel(returnWb){
       });
     });
     addSheet('Products', ['Business','Product Name','Model Number','Price','Quantity','Target Quantity','SP Qty','CT Qty'], prodRows);
+    const tProdRows = [];
+    BUSINESSES.forEach(b=>{
+      getProducts(b.key, 'target').forEach(p=>{
+        tProdRows.push([b.name, p.productName||'', p.modelNumber||'', Number(p.price)||0, Number(p.quantity)||0, Number(p.targetQuantity)||0, Number(p.spQty)||0, Number(p.ctQty)||0]);
+      });
+    });
+    addSheet('Target Products', ['Business','Product Name','Model Number','Price','Quantity','Target Quantity','SP Qty','CT Qty'], tProdRows);
 
     const acctRows = [];
     BUSINESSES.forEach(b=>{
@@ -2196,7 +2269,8 @@ function buildSidebar(){
     navTopButton('dashboard','🏠','Dashboard') +
     navGroup('sales','📈','Promotional Sales', BUSINESSES.map(b=>({href:'sales/'+b.key, label:b.name}))) +
     navGroup('target','🎯','Sales Target', BUSINESSES.map(b=>({href:'target/'+b.key, label:b.name}))) +
-    navGroup('products','📦','Product Details', BUSINESSES.map(b=>({href:'products/'+b.key, label:b.name}))) +
+    navGroup('products','📦','Promo Product Details', BUSINESSES.map(b=>({href:'products/'+b.key, label:b.name}))) +
+    navGroup('tproducts','📦','Target Product Details', BUSINESSES.map(b=>({href:'tproducts/'+b.key, label:b.name}))) +
     navGroup('report','📄','Report', [{href:'report/promo', label:'Promotional Sales'}, {href:'report/target', label:'Sales Target'}, {href:'report/contractor', label:'Contractor Promo'}]) +
     navGroup('summary','🧾','Summary', [{href:'summary/promo', label:'Promotional Sales'}, {href:'summary/target', label:'Sales Target'}]) +
     navTopButton('analytics','📊','Analytics') +
@@ -2218,12 +2292,14 @@ function route(){
   const parts = hash.split('/');
   const view = parts[0], arg = parts[1], arg2 = parts[2];
   renderSidebarActive(hash);
+  _ctxTarget = (view==='target') || ((view==='report' || view==='summary') && arg==='target');
   updateSessionBadge(view==='target' ? arg : null);
   switch(view){
     case 'dashboard': renderDashboard(); break;
     case 'sales': arg2 ? renderSalesAccountView(arg, acctUnslug(arg2), 'promo') : renderSalesAccountsList(arg, 'promo'); break;
     case 'target': arg2 ? renderSalesAccountView(arg, acctUnslug(arg2), 'target') : renderSalesAccountsList(arg, 'target'); break;
-    case 'products': renderProductsView(arg); break;
+    case 'products': renderProductsView(arg, 'promo'); break;
+    case 'tproducts': renderProductsView(arg, 'target'); break;
     case 'report': arg==='target' ? renderReportTarget() : arg==='contractor' ? renderReportContractor() : renderReportPromo(); break;
     case 'analytics': renderAnalytics(); break;
     case 'bin': renderBin(); break;
@@ -2346,12 +2422,12 @@ function renderDashboard(){
 }
 
 function renderTargetPanel(bizKey){
-  const products = getProducts(bizKey);
+  const products = getProducts(bizKey, 'target');
   if(products.length===0){
     return `<div class="section-head"><h2>Sales Target vs Sales Achieve</h2></div>${emptyState('📦', 'No products yet', 'Add products under Product Details to track targets here.')}`;
   }
   const rows = products.map(p=>{
-    const ach = achievedQtyForProduct(bizKey, p);
+    const ach = achievedQtyForProduct(bizKey, p, 'target');
     const tgt = Number(p.targetQuantity)||0;
     const pct = tgt ? Math.round(ach/tgt*100) : 0;
     return `<div style="display:flex; align-items:center; gap:12px; padding:8px 2px; border-bottom:1px solid var(--line);">
@@ -2924,9 +3000,9 @@ function renderSalesAccountView(bizKey, name, mode){
 
 function openSalesEntryModal(bizKey, entryId, lockedSalesman, mode){
   const newEntrySource = mode==='target' ? 'target' : 'promo';
-  const products = getProducts(bizKey);
-  const salesmen = getSalesmen(bizKey);
   let existing = entryId ? getSales(bizKey).find(e=>e.id===entryId) : null;
+  const products = getProducts(bizKey, existing ? sideOf(existing) : (mode==='target' ? 'target' : 'promo'));
+  const salesmen = getSalesmen(bizKey);
   const contractorList = getContractors().slice();
   if(existing && existing.contractor && !contractorList.includes(existing.contractor)) contractorList.push(existing.contractor);
   const blankItem = ()=>({id:uid(), productName:'', modelNumber:'', qty:1});
@@ -3517,19 +3593,20 @@ function blankPVS(){
     sortBy:'', sortDir:'asc',
   };
 }
-function getPVS(bizKey){
-  if(!productsViewState[bizKey]){
-    const saved = Store.get('product_filter_'+bizKey, null);
-    productsViewState[bizKey] = {search:'', filterOpen:false, selected:new Set(), ...blankPVS(), ...(saved||{})};
+function getPVS(bizKey, side){
+  const sk = (side==='target' ? 't:' : '') + bizKey;
+  if(!productsViewState[sk]){
+    const saved = Store.get('product_filter_'+(side==='target' ? 't_' : '')+bizKey, null);
+    productsViewState[sk] = {search:'', filterOpen:false, selected:new Set(), ...blankPVS(), ...(saved||{})};
   }
-  return productsViewState[bizKey];
+  return productsViewState[sk];
 }
-function savePVSFilter(bizKey, pvs){
+function savePVSFilter(bizKey, pvs, side){
   const {search, filterOpen, selected, ...persisted} = pvs;
-  Store.set('product_filter_'+bizKey, persisted);
+  Store.set('product_filter_'+(side==='target' ? 't_' : '')+bizKey, persisted);
 }
 /* sortBy '' keeps the existing (insertion) order; any other value sorts explicitly. */
-function sortProducts(list, sortBy, sortDir, bizKey){
+function sortProducts(list, sortBy, sortDir, bizKey, side){
   if(!sortBy) return list;
   const dir = sortDir==='desc' ? -1 : 1;
   return list.slice().sort((a,b)=>{
@@ -3539,7 +3616,7 @@ function sortProducts(list, sortBy, sortDir, bizKey){
       case 'price': cmp = (Number(a.price)||0) - (Number(b.price)||0); break;
       case 'qty': cmp = (Number(a.quantity)||0) - (Number(b.quantity)||0); break;
       case 'target': cmp = (Number(a.targetQuantity)||0) - (Number(b.targetQuantity)||0); break;
-      case 'achieved': cmp = achievedQtyForProduct(bizKey,a) - achievedQtyForProduct(bizKey,b); break;
+      case 'achieved': cmp = achievedQtyForProduct(bizKey,a,side) - achievedQtyForProduct(bizKey,b,side); break;
       case 'promo': cmp = (Number(a.spQty)||0) - (Number(b.spQty)||0); break;
       case 'ct': cmp = (Number(a.ctQty)||0) - (Number(b.ctQty)||0); break;
       case 'name': default: cmp = String(a.productName||'').localeCompare(String(b.productName||'')); break;
@@ -3547,13 +3624,15 @@ function sortProducts(list, sortBy, sortDir, bizKey){
     return dir*cmp;
   });
 }
-function renderProductsView(bizKey){
+function renderProductsView(bizKey, side){
+  side = side==='target' ? 'target' : 'promo';
   if(!bizKey || !BUSINESSES.find(b=>b.key===bizKey)){ location.hash = 'dashboard'; return; }
-  setTitle('Promotional Sales & Target Product Details — '+bizName(bizKey));
-  const pvs = getPVS(bizKey);
+  setTitle((side==='target' ? 'Sales Target Product Details — ' : 'Promotional Sales Product Details — ')+bizName(bizKey));
+  const pvs = getPVS(bizKey, side);
 
   const view = document.getElementById('view');
   view.innerHTML = `
+    <div style="margin:0 0 10px;"><span class="badge-count" style="${side==='target' ? 'background:#FFF4CC; color:#7A5A00;' : 'background:#FFE4E8; color:#9B1C31;'}">${side==='target' ? '🎯 Sales Target — products used by Sales Target memos' : '📈 Promotional Sales — products used by Promotional Sales memos'}</span></div>
     <div class="toolbar">
       <button class="btn btn-primary" id="btnAdd" type="button">+ Add Product</button>
       <button class="btn" id="btnPrint" type="button">🖨 Print / PDF</button>
@@ -3618,7 +3697,7 @@ function renderProductsView(bizKey){
   `;
 
   function currentFiltered(){
-    const filtered = getProducts(bizKey).filter(p=>{
+    const filtered = getProducts(bizKey, side).filter(p=>{
       if(pvs.search && !((p.productName+' '+p.modelNumber).toLowerCase().includes(pvs.search.toLowerCase()))) return false;
       if(pvs.fName && !p.productName.toLowerCase().includes(pvs.fName.toLowerCase())) return false;
       if(pvs.fModel && !p.modelNumber.toLowerCase().includes(pvs.fModel.toLowerCase())) return false;
@@ -3628,15 +3707,15 @@ function renderProductsView(bizKey){
       if(pvs.qtyMax!=='' && Number(p.quantity) > Number(pvs.qtyMax)) return false;
       if(pvs.targetMin!=='' && Number(p.targetQuantity) < Number(pvs.targetMin)) return false;
       if(pvs.targetMax!=='' && Number(p.targetQuantity) > Number(pvs.targetMax)) return false;
-      if(pvs.achievedMin!=='' && achievedQtyForProduct(bizKey,p) < Number(pvs.achievedMin)) return false;
-      if(pvs.achievedMax!=='' && achievedQtyForProduct(bizKey,p) > Number(pvs.achievedMax)) return false;
+      if(pvs.achievedMin!=='' && achievedQtyForProduct(bizKey,p,side) < Number(pvs.achievedMin)) return false;
+      if(pvs.achievedMax!=='' && achievedQtyForProduct(bizKey,p,side) > Number(pvs.achievedMax)) return false;
       if(pvs.promoMin!=='' && Number(p.spQty||0) < Number(pvs.promoMin)) return false;
       if(pvs.promoMax!=='' && Number(p.spQty||0) > Number(pvs.promoMax)) return false;
       if(pvs.ctMin!=='' && Number(p.ctQty||0) < Number(pvs.ctMin)) return false;
       if(pvs.ctMax!=='' && Number(p.ctQty||0) > Number(pvs.ctMax)) return false;
       return true;
     });
-    return sortProducts(filtered, pvs.sortBy, pvs.sortDir, bizKey);
+    return sortProducts(filtered, pvs.sortBy, pvs.sortDir, bizKey, side);
   }
   function refreshTable(){
     const filtered = currentFiltered();
@@ -3644,7 +3723,7 @@ function renderProductsView(bizKey){
     tbody.innerHTML = filtered.length===0
       ? `<tr><td colspan="11">${emptyState('📦', 'No products yet', `Click “+ Add Product” to build your product master for ${esc(bizName(bizKey))}.`)}</td></tr>`
       : filtered.map((p, idx)=>{
-          const ach = achievedQtyForProduct(bizKey, p);
+          const ach = achievedQtyForProduct(bizKey, p, side);
           return `<tr data-id="${p.id}">
             <td><input type="checkbox" class="rowSel" data-id="${p.id}" ${pvs.selected.has(p.id)?'checked':''}/></td>
             <td class="mono">${idx+1}</td>
@@ -3659,10 +3738,10 @@ function renderProductsView(bizKey){
             <td><button class="btn btn-sm btn-ghost" data-edit="${p.id}" type="button">Edit</button> <button class="btn btn-sm btn-danger" data-del="${p.id}" type="button">Delete</button></td>
           </tr>`;
         }).join('');
-    tbody.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>openProductModal(bizKey, b.dataset.edit));
+    tbody.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>openProductModal(bizKey, b.dataset.edit, side));
     tbody.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{
       confirmDialog('Delete this product?','The product moves to the Recycle Bin (kept 60 days, with an Undo right after).', ()=>{
-        saveProducts(bizKey, getProducts(bizKey).filter(p=>p.id!==b.dataset.del));
+        saveProducts(bizKey, getProducts(bizKey, side).filter(p=>p.id!==b.dataset.del), {side});
         undoToast('Product deleted', _lastTrashId); refreshTable();
       });
     });
@@ -3672,16 +3751,16 @@ function renderProductsView(bizKey){
   }
   refreshTable();
 
-  document.getElementById('btnAdd').onclick = ()=>openProductModal(bizKey);
-  document.getElementById('btnPrint').onclick = ()=>printProductsTable(bizKey, currentFiltered());
-  document.getElementById('btnExcel').onclick = ()=>exportProductsExcel(bizKey, currentFiltered());
+  document.getElementById('btnAdd').onclick = ()=>openProductModal(bizKey, null, side);
+  document.getElementById('btnPrint').onclick = ()=>printProductsTable(bizKey, currentFiltered(), side);
+  document.getElementById('btnExcel').onclick = ()=>exportProductsExcel(bizKey, currentFiltered(), side);
   document.getElementById('btnSaveAll').onclick = ()=>toast('Product data saved');
   document.getElementById('btnClear').onclick = ()=>{
     confirmDialog(`Clear all product details for ${esc(bizName(bizKey))}?`, 'Every product moves to the Recycle Bin, where you can restore it.', ()=>{
-      saveProducts(bizKey, [], {label:'Cleared all products'}); undoToast('Product data cleared', _lastTrashId); renderProductsView(bizKey);
+      saveProducts(bizKey, [], {label:'Cleared all products', side}); undoToast('Product data cleared', _lastTrashId); renderProductsView(bizKey, side);
     });
   };
-  document.getElementById('btnTransfer').onclick = ()=>openDataTransferModal(bizKey, pvs);
+  document.getElementById('btnTransfer').onclick = ()=>openDataTransferModal(bizKey, pvs, side);
   document.getElementById('btnFilter').onclick = ()=>{ pvs.filterOpen=!pvs.filterOpen; document.getElementById('filterPanel').classList.toggle('open', pvs.filterOpen); };
   function readPVSFields(){
     pvs.fName = document.getElementById('fName').value;
@@ -3708,16 +3787,16 @@ function renderProductsView(bizKey){
   };
   document.getElementById('btnSaveFilter').onclick = ()=>{
     readPVSFields();
-    savePVSFilter(bizKey, pvs);
+    savePVSFilter(bizKey, pvs, side);
     pvs.filterOpen = true;
     refreshTable();
     toast('Filter saved — it will still be set next time you open Product Details');
   };
   document.getElementById('btnResetFilter').onclick = ()=>{
     Object.assign(pvs, blankPVS());
-    savePVSFilter(bizKey, pvs);
+    savePVSFilter(bizKey, pvs, side);
     pvs.filterOpen = true;
-    renderProductsView(bizKey);
+    renderProductsView(bizKey, side);
   };
   /* Search updates only the table body, in place, so typing never loses focus. */
   const searchInput = document.getElementById('searchInput');
@@ -3729,15 +3808,16 @@ function renderProductsView(bizKey){
   document.getElementById('btnDeleteSel').onclick = ()=>{
     if(pvs.selected.size===0){ toast('No rows selected','danger'); return; }
     confirmDialog(`Delete ${pvs.selected.size} selected product(s)?`, 'They move to the Recycle Bin, where you can restore them.', ()=>{
-      saveProducts(bizKey, getProducts(bizKey).filter(p=>!pvs.selected.has(p.id)), {label:'Deleted selected products'});
-      const tid = _lastTrashId; pvs.selected.clear(); undoToast('Selected products deleted', tid); renderProductsView(bizKey);
+      saveProducts(bizKey, getProducts(bizKey, side).filter(p=>!pvs.selected.has(p.id)), {label:'Deleted selected products', side});
+      const tid = _lastTrashId; pvs.selected.clear(); undoToast('Selected products deleted', tid); renderProductsView(bizKey, side);
     });
   };
 }
 
-function openProductModal(bizKey, productId){
-  const existing = productId ? getProducts(bizKey).find(p=>p.id===productId) : null;
-  const productNames = distinctProductNames(getProducts(bizKey));
+function openProductModal(bizKey, productId, side){
+  side = side==='target' ? 'target' : 'promo';
+  const existing = productId ? getProducts(bizKey, side).find(p=>p.id===productId) : null;
+  const productNames = distinctProductNames(getProducts(bizKey, side));
   /* New (non-edit) products are staged in a local batch first — nothing is
      written to storage until "Add" is pressed, so everything you build up in
      one sitting is saved together in a single action. */
@@ -3847,12 +3927,12 @@ function openProductModal(bizKey, productId){
       function doSaveExisting(){
         const data = readForm(); if(!data) return;
         const rec = { id: existing.id, ...data };
-        const list = getProducts(bizKey);
+        const list = getProducts(bizKey, side);
         list[list.findIndex(p=>p.id===existing.id)] = rec;
-        saveProducts(bizKey, list);
+        saveProducts(bizKey, list, {side});
         toast('Product updated');
         api.close();
-        renderProductsView(bizKey);
+        renderProductsView(bizKey, side);
       }
       function doAddToList(){
         const data = readForm(); if(!data) return;
@@ -3869,12 +3949,12 @@ function openProductModal(bizKey, productId){
           staged.push({...data, _stagedId:uid()});
         }
         if(staged.length===0){ toast('Add at least one product first','danger'); return; }
-        const list = getProducts(bizKey);
+        const list = getProducts(bizKey, side);
         staged.forEach(s=>{ list.push({ id: uid(), productName:s.productName, modelNumber:s.modelNumber, price:s.price, quantity:s.quantity, targetQuantity:s.targetQuantity, spQty:s.spQty, ctQty:s.ctQty, minStock:s.minStock||0 }); });
-        saveProducts(bizKey, list);
+        saveProducts(bizKey, list, {side});
         toast(staged.length===1 ? 'Product added' : staged.length+' products added');
         api.close();
-        renderProductsView(bizKey);
+        renderProductsView(bizKey, side);
       }
 
       if(existing){
@@ -3909,7 +3989,8 @@ function openProductModal(bizKey, productId){
   });
 }
 
-function openDataTransferModal(bizKey, pvs){
+function openDataTransferModal(bizKey, pvs, side){
+  side = side==='target' ? 'target' : 'promo';
   const others = BUSINESSES.filter(b=>b.key!==bizKey);
   const scopeCount = pvs.selected.size;
   const bodyHtml = `
@@ -3933,20 +4014,20 @@ function openDataTransferModal(bizKey, pvs){
         const dest = document.getElementById('destBiz').value;
         const scope = api.overlay.querySelector('input[name=scope]:checked').value;
         const mode = api.overlay.querySelector('input[name=mode]:checked').value;
-        const source = getProducts(bizKey);
+        const source = getProducts(bizKey, side);
         const toMove = scope==='selected' ? source.filter(p=>pvs.selected.has(p.id)) : source.slice();
         if(toMove.length===0){ toast('Nothing to transfer','danger'); return; }
         const copies = toMove.map(p=>({...p, id:uid()}));
-        saveProducts(dest, getProducts(dest).concat(copies), {silent:true});
+        saveProducts(dest, getProducts(dest, side).concat(copies), {silent:true, side});
         if(mode==='move'){
           const ids = new Set(toMove.map(p=>p.id));
-          saveProducts(bizKey, source.filter(p=>!ids.has(p.id)), {silent:true, noTrash:true});
+          saveProducts(bizKey, source.filter(p=>!ids.has(p.id)), {silent:true, noTrash:true, side});
           auditAdd([{act:'transfer', biz:bizKey, txt:toMove.length+' product(s) moved to '+bizName(dest), det:{k:'product', lbl:toMove.length+' product(s) moved to '+bizName(dest), n:toMove.length, list:toMove.slice(0,100).map(snapProd)}}]);
         }
         pvs.selected.clear();
         toast(`${toMove.length} product(s) ${mode==='move'?'moved':'copied'} to ${bizName(dest)}`);
         api.close();
-        renderProductsView(bizKey);
+        renderProductsView(bizKey, side);
       }
       document.getElementById('btnDoTransfer').onclick = doTransfer;
       enableEnterNav(api.overlay, doTransfer);
@@ -4020,15 +4101,17 @@ function openEntryTransferModal(bizKey, name, mode, selectedIds, filteredEntries
   });
 }
 
-function printProductsTable(bizKey, rows){
+function printProductsTable(bizKey, rows, side){
+  side = side==='target' ? 'target' : 'promo';
   const headers = ['SL','Product Name','Model No.','Price','Qty','Target Qty','Achieved','Promo ৳/unit (Salesperson)','Promo ৳/unit (Contractor)'];
-  const body = rows.map((p,i)=>[i+1, p.productName, p.modelNumber, Number(p.price).toFixed(2), p.quantity, p.targetQuantity, achievedQtyForProduct(bizKey,p), Number(p.spQty||0).toFixed(2), Number(p.ctQty||0).toFixed(2)]);
-  pdfFromRows('Product Details — '+bizName(bizKey), headers, body, bizName(bizKey)+'_products');
+  const body = rows.map((p,i)=>[i+1, p.productName, p.modelNumber, Number(p.price).toFixed(2), p.quantity, p.targetQuantity, achievedQtyForProduct(bizKey,p,side), Number(p.spQty||0).toFixed(2), Number(p.ctQty||0).toFixed(2)]);
+  pdfFromRows('Product Details'+(side==='target' ? ' (Sales Target)' : ' (Promotional Sales)')+' — '+bizName(bizKey), headers, body, bizName(bizKey)+(side==='target' ? '_target' : '_promo')+'_products');
 }
-function exportProductsExcel(bizKey, rows){
+function exportProductsExcel(bizKey, rows, side){
+  side = side==='target' ? 'target' : 'promo';
   const headers = ['SL','Product Name','Model No.','Price','Qty','Target Qty','Achieved','Promo ৳/unit (Salesperson)','Promo ৳/unit (Contractor)'];
-  const body = rows.map((p,i)=>[i+1, p.productName, p.modelNumber, Number(p.price), p.quantity, p.targetQuantity, achievedQtyForProduct(bizKey,p), Number(p.spQty||0), p.ctQty||0]);
-  excelFromRows(bizName(bizKey)+' Products', headers, body, bizName(bizKey)+'_products');
+  const body = rows.map((p,i)=>[i+1, p.productName, p.modelNumber, Number(p.price), p.quantity, p.targetQuantity, achievedQtyForProduct(bizKey,p,side), Number(p.spQty||0), p.ctQty||0]);
+  excelFromRows(bizName(bizKey)+' Products', headers, body, bizName(bizKey)+(side==='target' ? '_target' : '_promo')+'_products');
 }
 
 /* ---------------- Report ---------------- */
@@ -4538,7 +4621,7 @@ function fullDataPreviewHtml(){
 function renderBackup(){
   setTitle('Back Up');
   const totalEntries = BUSINESSES.reduce((a,b)=>a+getSales(b.key).length, 0);
-  const totalProducts = BUSINESSES.reduce((a,b)=>a+getProducts(b.key).length, 0);
+  const totalProducts = BUSINESSES.reduce((a,b)=>a+getProducts(b.key).length+getProducts(b.key,'target').length, 0);
   const totalAccounts = BUSINESSES.reduce((a,b)=>a+getSalesmen(b.key).length, 0);
   const view = document.getElementById('view');
   view.innerHTML = `
@@ -4565,7 +4648,8 @@ function renderBackup(){
           <select id="restoreType">
             <option value="full">Full Backup (.json)</option>
             <option value="sales">Promotional Sales (Excel)</option>
-            <option value="products">Product Details (Excel)</option>
+            <option value="products">Promotional Product Details (Excel)</option>
+            <option value="tproducts">Sales Target Product Details (Excel)</option>
             <option value="pdf">PDF file</option>
           </select>
         </div>
@@ -4619,7 +4703,7 @@ function renderBackup(){
       bizWrap.style.display = 'flex'; salesmanWrap.style.display = ''; fileInput.accept = '.xlsx,.xls,.csv'; fileInput.disabled = false;
       refreshSalesmanOptions();
       hintEl.textContent = 'Only Excel files exported from this app (Sales → Excel button) import correctly. Rows are added as new entries to the selected account — existing entries are kept.';
-    } else if(type==='products'){
+    } else if(type==='products' || type==='tproducts'){
       bizWrap.style.display = 'flex'; salesmanWrap.style.display = 'none'; fileInput.accept = '.xlsx,.xls,.csv'; fileInput.disabled = false;
       hintEl.textContent = 'Only Excel files exported from this app (Product Details → Convert Excel) import correctly. Products with a matching Model No. are updated; others are added.';
     } else if(type==='pdf'){
@@ -4645,23 +4729,24 @@ function renderBackup(){
         }catch(err){ toast('Could not read backup file','danger'); }
       };
       reader.readAsText(file);
-    } else if(type==='sales' || type==='products'){
+    } else if(type==='sales' || type==='products' || type==='tproducts'){
       const bizKey = bizSel.value;
       const reader = new FileReader();
       reader.onload = (ev)=>{
         try{
           const wb = XLSX.read(ev.target.result, {type:'array'});
           const sheetRows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header:1});
-          if(type==='products'){
+          if(type==='products' || type==='tproducts'){
+            const pside = type==='tproducts' ? 'target' : 'promo';
             const parsed = parseProductsFromSheet(sheetRows);
             if(parsed.length===0){ toast('No valid product rows found in this file','danger'); return; }
-            confirmDialog(`Import ${parsed.length} product(s) into ${esc(bizName(bizKey))}?`, 'Products with a matching Model No. will be updated; others will be added.', ()=>{
-              const list = getProducts(bizKey);
+            confirmDialog(`Import ${parsed.length} product(s) into ${esc(bizName(bizKey))} (${pside==='target' ? 'Sales Target' : 'Promotional Sales'} list)?`, 'Products with a matching Model No. will be updated; others will be added.', ()=>{
+              const list = getProducts(bizKey, pside);
               parsed.forEach(p=>{
                 const idx = list.findIndex(x=>x.modelNumber.toLowerCase()===p.modelNumber.toLowerCase());
                 if(idx>=0) list[idx] = {...list[idx], ...p}; else list.push({id:uid(), ...p});
               });
-              saveProducts(bizKey, list, {label:'Excel import'});
+              saveProducts(bizKey, list, {label:'Excel import', side:pside});
               toast('Products imported'); route();
             });
           } else {
@@ -5344,11 +5429,11 @@ let _snapTimer = null;
 function snapshotKeys(){ return Object.keys(_cache).filter(k=>k.indexOf('autobak_')===0).sort(); }
 function scheduleSnapshot(){ clearTimeout(_snapTimer); _snapTimer = setTimeout(()=>maybeSnapshot(false), 120000); }
 function maybeSnapshot(force){
-  const hasData = BUSINESSES.some(b=>getSales(b.key).length || getProducts(b.key).length);
+  const hasData = BUSINESSES.some(b=>getSales(b.key).length || getProducts(b.key).length || getProducts(b.key,'target').length);
   if(!hasData) return;
   const key = 'autobak_'+todayStr(), cur = Store.get(key, null);
   if(!force && cur && (Date.now() - new Date(cur.at).getTime() < 3600000)) return;
-  Store.set(key, {at:new Date().toISOString(), memos:BUSINESSES.reduce((a,b)=>a+getSales(b.key).length,0), products:BUSINESSES.reduce((a,b)=>a+getProducts(b.key).length,0), state:collectFullState()});
+  Store.set(key, {at:new Date().toISOString(), memos:BUSINESSES.reduce((a,b)=>a+getSales(b.key).length,0), products:BUSINESSES.reduce((a,b)=>a+getProducts(b.key).length+getProducts(b.key,'target').length,0), state:collectFullState()});
   snapshotKeys().slice(0, -7).forEach(k=>Store.del(k));
 }
 function startSyncEngine(){
@@ -5552,7 +5637,7 @@ let _autoBusy = false;
 async function maybeDriveAutoBackup(){
   const cfg = syncCfg();
   if(!cfg.enabled || cfg.autoDrive===false || cfg.lastAuto===todayStr() || _autoBusy || !tokenAlive(60000)) return;
-  if(!BUSINESSES.some(b=>getSales(b.key).length || getProducts(b.key).length)) return;
+  if(!BUSINESSES.some(b=>getSales(b.key).length || getProducts(b.key).length || getProducts(b.key,'target').length)) return;
   _autoBusy = true;
   try{
     const token = _sync.token.value, folderId = await gdEnsureFolder(token), name = 'promaxis_auto_'+todayStr()+'.json';
@@ -5658,7 +5743,7 @@ function monthlyTrend(keys, maxMonths, df, dt, mode){
     if(mode && !anEntryCounts(bk, e, mode)) return;
     const m = monthKeyOf(e.date); if(!m) return;
     const a = agg[m] || (agg[m] = {total:0, promo:0, count:0});
-    a.total += Number(e.total)||0; a.promo += entryPromoAmount(bk, e); a.count++;
+    a.total += Number(e.total)||0; a.promo += entryPromoAmount(bk, e, mode==='target' ? 'target' : 'promo'); a.count++;
   }));
   const ms = Object.keys(agg).sort();
   if(!ms.length) return [];
@@ -5724,9 +5809,10 @@ function prodNameCmp(a, b){
 }
 function rankProducts(keys, df, dt, sortBy, group, soldDir, unsoldDir, mode){
   const byModel = group==='model';
+  const pside = mode==='target' ? 'target' : 'promo';
   const map = new Map(), soldNames = new Set(), soldNoModel = new Set(), soldModels = new Set();
   keys.forEach(bk=>{
-    const prods = getProducts(bk), master = new Map();
+    const prods = getProducts(bk, pside), master = new Map();
     prods.forEach(p=>{ const k = normName(p.productName); if(k && !master.has(k)) master.set(k, String(p.productName).trim()); });
     getSales(bk).forEach(e=>{
       if(!inRangeE(e, df, dt)) return;
@@ -5750,10 +5836,10 @@ function rankProducts(keys, df, dt, sortBy, group, soldDir, unsoldDir, mode){
   keys.forEach(bk=>{
     if(!byModel){
       const g = new Map();
-      getProducts(bk).forEach(p=>{ const nm = normName(p.productName); const x = g.get(nm) || (g.set(nm, {biz:bk, name:String(p.productName||'').trim(), models:0, stock:0}), g.get(nm)); x.models++; x.stock += Number(p.quantity)||0; });
+      getProducts(bk, pside).forEach(p=>{ const nm = normName(p.productName); const x = g.get(nm) || (g.set(nm, {biz:bk, name:String(p.productName||'').trim(), models:0, stock:0}), g.get(nm)); x.models++; x.stock += Number(p.quantity)||0; });
       g.forEach((x,nm)=>{ if(!soldNames.has(bk+'|'+nm)) unsold.push(x); });
     } else {
-      getProducts(bk).forEach(p=>{
+      getProducts(bk, pside).forEach(p=>{
         const nm = normName(p.productName);
         if(soldModels.has(bk+'|'+p.modelNumber) || soldNoModel.has(bk+'|'+nm)) return;
         unsold.push({biz:bk, name:String(p.productName||'').trim(), model:p.modelNumber||'', stock:Number(p.quantity)||0, price:Number(p.price)||0});
@@ -6413,7 +6499,7 @@ function dashExtrasHtml(){
   if(low.length && stockCfg().alerts){
     html += `<div class="section-head" style="margin-top:26px;"><h2>⚠️ Low stock</h2><span class="badge-count">${low.length} product(s)</span></div>
       <div class="card"><div class="table-wrap"><table class="data-table"><thead><tr><th>Business</th><th>Product</th><th>Model</th><th class="right">In stock</th><th class="right">Alert level</th><th></th></tr></thead><tbody>
-      ${low.slice(0,8).map(r=>`<tr><td>${esc(bizName(r.biz))}</td><td>${esc(r.p.productName)}</td><td class="mono">${esc(r.p.modelNumber)}</td><td class="right mono" style="color:var(--coral); font-weight:700;">${Number(r.p.quantity)||0}</td><td class="right mono">${lowLevel(r.p)}</td><td><button class="btn btn-sm btn-ghost" data-href2="products/${r.biz}" type="button">Open</button></td></tr>`).join('')}
+      ${low.slice(0,8).map(r=>`<tr><td>${esc(bizName(r.biz))}${r.side==='target'?' <span class="text-soft">(Target)</span>':''}</td><td>${esc(r.p.productName)}</td><td class="mono">${esc(r.p.modelNumber)}</td><td class="right mono" style="color:var(--coral); font-weight:700;">${Number(r.p.quantity)||0}</td><td class="right mono">${lowLevel(r.p)}</td><td><button class="btn btn-sm btn-ghost" data-href2="${r.side==='target'?'tproducts':'products'}/${r.biz}" type="button">Open</button></td></tr>`).join('')}
       </tbody></table></div>${low.length>8?`<div class="text-soft" style="font-size:12.5px; margin-top:8px;">…and ${low.length-8} more — see Product Details.</div>`:''}</div>`;
   }
   if(trend.length>1){
@@ -6646,7 +6732,7 @@ function init(){
 async function boot(){
   await migrateLegacyLocalStorage();
   await hydrateCache();
-  ensureIds(); rebuildShadows(); purgeOldTrash();
+  ensureIds(); seedTargetProducts(); rebuildShadows(); snapshotTargetMemos(); purgeOldTrash();
   init();
 }
 document.addEventListener('DOMContentLoaded', boot);
