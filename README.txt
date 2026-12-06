@@ -1,4 +1,4 @@
-PROMAXIS v4.10.1
+PROMAXIS v4.10.2
 ================
 
 Files (upload ALL of them into the same folder, e.g. your GitHub Pages repo):
@@ -182,3 +182,20 @@ NEW IN 4.10.1  -  Promotional memos pulled into Sales Target use the TARGET Prod
   - It happens by itself: when the app starts, when you set or change a Session Period, and when memos or Target products are saved.
   - If a memo's Model No. is not in the Target list yet, Sales Target counts 0 promo for that line until you add it; it is saved automatically as soon as it exists.
   - Affects: Sales Target account screens, Report (Sales Target), Summary (Sales Target), Print/PDF/Excel from those screens, Analytics (Sales Target), incentive slabs.
+
+
+NEW IN 4.10.2  -  date-wise rates (Price, Promo Salesperson, Promo Contractor)
+  Problem solved : changing a rate in Product Details used to change OLD memos too. Now a rate can start on a date.
+  Change a rate  : Product Details -> Edit -> change Price / Promo, then fill "Rate effective from". Memos dated on or after that day use the new rate,
+                   earlier memos keep the old rate. Leave the date EMPTY only if you want the old behaviour (change for all dates).
+  Rate history   : the new "📅" button on each product opens its rate rows (From date, Price, Promo Salesperson, Promo Contractor).
+                   Add / edit / delete rows there. The first row covers every earlier date. A number next to 📅 = how many rate rows the product has.
+                   If your old rate was already overwritten: open 📅, set the first row to the OLD rate, press "+ Add rate row", set the date the new rate began and the NEW rate.
+  See old rates  : Product Details -> Filter -> "Show rates on date". The table (and Print/PDF/Excel) show Price and Promo as they were on that date.
+                   Press Reset to return to today's rates.
+  Used by        : Promotional Sales, Sales Target (Target list), reports, summaries, Print/PDF/Excel, Analytics, WhatsApp messages, incentive slabs and the
+                   memo total (price x qty) all follow the memo date, so screen, print and Excel agree.
+  Sales Target   : a Promotional memo pulled into Sales Target uses the Target list's dated rates when that product has them.
+  Memo form      : the "Products value" check follows the memo date; changing the date updates it.
+  Backups        : JSON backup and Drive sync keep the rate history. The Excel Product sheet shows the latest rate only.
+  Not changed    : memo totals typed on memos, stock, targets, accounts, Google sign-in.

@@ -669,7 +669,7 @@ td.sel-cell input, th.sel-cell input{width:19px; height:19px; cursor:pointer; ve
 (function(){
 "use strict";
 
-const APP_VERSION = "4.10.1";
+const APP_VERSION = "4.10.2";
 
 const BUSINESSES = [
   {key:"nails_wood",     name:"Nails & Wood"},
@@ -1262,6 +1262,7 @@ function prodDiffText(o, n){
   if(o.productName!==n.productName) bits.push(`name ${o.productName}→${n.productName}`);
   if(o.modelNumber!==n.modelNumber) bits.push(`model ${o.modelNumber}→${n.modelNumber}`);
   f('price','price'); f('quantity','stock'); f('targetQuantity','target qty'); f('spQty','salesperson promo'); f('ctQty','contractor promo'); f('minStock','low-stock level');
+  if(JSON.stringify(o.rates||null)!==JSON.stringify(n.rates||null)) bits.push('date-wise rates changed');
   return bits.join('; ') || 'updated';
 }
 /* v4.9.0 — compact snapshots kept with each audit record, so a record can be opened and read in full later. */
@@ -1348,6 +1349,24 @@ function productFor(products, it){
   let p = it.modelNumber ? products.find(x=>x.modelNumber===it.modelNumber) : null;
   if(!p && it.productName) p = products.find(x=>x.productName===it.productName);
   return p || null;
+}
+/* v4.10.2 - date-wise rates. p.rates = [{from,price,sp,ct}] (ascending by date); price/spQty/ctQty always mirror the LAST row,
+   so every older screen keeps working. A rate row is used for memos dated from its date until the next row; the first row also covers earlier dates. */
+function rateRows(p){ return (p && Array.isArray(p.rates) && p.rates.length>1) ? p.rates : null; }
+function rateAt(p, date){
+  const R = rateRows(p), d = date || '9999-12-31';
+  if(!R) return {price:Number(p.price)||0, sp:Number(p.spQty)||0, ct:Number(p.ctQty)||0};
+  let hit = R[0];
+  for(const r of R){ if((r.from||'') <= d) hit = r; else break; }
+  return {price:Number(hit.price)||0, sp:Number(hit.sp)||0, ct:Number(hit.ct)||0};
+}
+function withRateOn(p, date){ const r = rateAt(p, date); return {...p, price:r.price, spQty:r.sp, ctQty:r.ct}; }
+function applyRates(p, rows){
+  rows = rows.map(r=>({from:r.from||'', price:Number(r.price)||0, sp:Number(r.sp)||0, ct:Number(r.ct)||0})).sort((a,b)=>a.from<b.from?-1:a.from>b.from?1:0);
+  const last = rows[rows.length-1];
+  p.price = last.price; p.spQty = last.sp; p.ctQty = last.ct;
+  if(rows.length>1) p.rates = rows; else delete p.rates;
+  return p;
 }
 const normName = s => String(s||'').trim().replace(/\s+/g,' ').toUpperCase();
 /* Stock only moves when the memo line points at exactly one product: the exact model, or a product name that has just one model.
@@ -1440,9 +1459,9 @@ function lowStockList(){
    Product Details holds a per-unit promo amount for the Contractor (ctQty),
    just like the Salesperson one. A memo can optionally name its contractor,
    so promo can be totalled per contractor. */
-function itemCtPromo(bizKey, item, side){
+function itemCtPromo(bizKey, item, side, date){
   const p = productFor(getProducts(bizKey, side), item);
-  return p ? (Number(p.ctQty)||0) * (Number(item.qty)||0) : 0;
+  return p ? rateAt(p, date).ct * (Number(item.qty)||0) : 0;
 }
 /* v4.10.1 - Sales Target view of a Promotional memo.
    A Promotional Sales memo that falls inside a business's Sales Target period is counted by Sales Target (orange). From that moment the
@@ -1451,6 +1470,8 @@ function itemCtPromo(bizKey, item, side){
 let _ctxTarget = false;                              /* set by route(): a Sales Target screen is on show */
 const ctxOf = c => c ? c : (_ctxTarget ? 'target' : 'promo');
 function targetRates(bizKey, entry, item){
+  const tp = productFor(getProducts(bizKey,'target'), item);
+  if(rateRows(tp)){ const r = rateAt(tp, entry.date); return {sp:r.sp, ct:r.ct}; }   /* v4.10.2: dated rates decide by memo date */
   const sn = entry.tsnap && entry.tsnap.items && entry.tsnap.items[item.id];
   if(sn && sn.m===String(item.modelNumber||'') && sn.n===String(item.productName||'')) return sn;
   const p = productFor(getProducts(bizKey, 'target'), item);
@@ -1471,7 +1492,7 @@ function snapshotTargetMemos(){
           const m = String(it.modelNumber||''), n = String(it.productName||''), old = cur[it.id];
           if(old && old.m===m && old.n===n){ next[it.id] = old; return; }
           const p = productFor(prods, it);
-          if(p){ next[it.id] = {m, n, sp:Number(p.spQty)||0, ct:Number(p.ctQty)||0, pr:Number(p.price)||0}; diff = true; }
+          if(p){ const r = rateAt(p, e.date); next[it.id] = {m, n, sp:r.sp, ct:r.ct, pr:r.price}; diff = true; }
         });
         if(diff){ e.tsnap = {at:new Date().toISOString(), items:next}; changed = true; }
       });
@@ -1481,7 +1502,7 @@ function snapshotTargetMemos(){
 }
 function entryCtPromo(bizKey, e, ctx){
   if(e.source!=='target' && ctxOf(ctx)==='target') return (e.items||[]).reduce((a,it)=>a+targetRates(bizKey,e,it).ct*(Number(it.qty)||0),0);
-  return (e.items||[]).reduce((a,it)=>a+itemCtPromo(bizKey,it,sideOf(e)),0);
+  return (e.items||[]).reduce((a,it)=>a+itemCtPromo(bizKey,it,sideOf(e),e.date),0);
 }
 function bizHasCtPromo(bizKey){ return ['promo','target'].some(sd=>getProducts(bizKey, sd).some(p=>Number(p.ctQty)>0)); }
 
@@ -1558,18 +1579,18 @@ function setTarget(bizKey, name, amount){ const t = getTargets(bizKey); t[name] 
 
 /* Promotional value of a single line item — qty × the product's per-unit
    promo amount (the "Promo — Salesperson" field on Product Details). */
-function itemPromoAmount(bizKey, item, side){
+function itemPromoAmount(bizKey, item, side, date){
   const products = getProducts(bizKey, side);
   /* Prefer an exact model match; if no model was picked for this line, fall
      back to the product name so the promo value is still added. */
   let prod = item.modelNumber ? products.find(p=>p.modelNumber===item.modelNumber) : null;
   if(!prod && item.productName) prod = products.find(p=>p.productName===item.productName);
-  const perUnit = prod ? (Number(prod.spQty)||0) : 0;
+  const perUnit = prod ? rateAt(prod, date).sp : 0;
   return perUnit * (Number(item.qty)||0);
 }
 function entryPromoAmount(bizKey, entry, ctx){
   if(entry.source!=='target' && ctxOf(ctx)==='target') return (entry.items||[]).reduce((a,it)=>a+targetRates(bizKey,entry,it).sp*(Number(it.qty)||0),0);
-  return (entry.items||[]).reduce((a,it)=>a+itemPromoAmount(bizKey,it,sideOf(entry)),0);
+  return (entry.items||[]).reduce((a,it)=>a+itemPromoAmount(bizKey,it,sideOf(entry),entry.date),0);
 }
 /* Full stats for one salesman's account within one business */
 function inDateRange(entry, dateFrom, dateTo){
@@ -3118,7 +3139,7 @@ function openSalesEntryModal(bizKey, entryId, lockedSalesman, mode){
       /* ---- v4.6: live total from price × qty, with a mismatch warning ---- */
       let totTouched = !!existing;
       function calcProductsValue(){
-        return Math.round(localItems.reduce((a,it)=>{ const p = productFor(products, it); return a + (p ? (Number(p.price)||0)*(Number(it.qty)||0) : 0); }, 0)*100)/100;
+        return Math.round(localItems.reduce((a,it)=>{ const p = productFor(products, it); return a + (p ? rateAt(p, (document.getElementById('fDate')||{}).value).price*(Number(it.qty)||0) : 0); }, 0)*100)/100;
       }
       function refreshTotalCalc(){
         const box = document.getElementById('totalCalc'), totEl = document.getElementById('fTotal');
@@ -3141,6 +3162,7 @@ function openSalesEntryModal(bizKey, entryId, lockedSalesman, mode){
       const prodRowsEl = document.getElementById('prodRows');
       ['input','change','click'].forEach(ev=>prodRowsEl.addEventListener(ev, ()=>setTimeout(refreshTotalCalc, 0)));
       document.getElementById('fTotal').addEventListener('input', ()=>{ totTouched = true; refreshTotalCalc(); });
+      document.getElementById('fDate').addEventListener('change', refreshTotalCalc);
       refreshTotalCalc();
 
       document.getElementById('btnAddRow').onclick = ()=>{
@@ -3586,7 +3608,7 @@ function exportSalesExcel(bizKey, rows, salesmanLabel){
 const productsViewState = {};
 function blankPVS(){
   return {
-    fName:'', fModel:'',
+    fName:'', fModel:'', rateDate:'',
     priceMin:'', priceMax:'', qtyMin:'', qtyMax:'',
     targetMin:'', targetMax:'', achievedMin:'', achievedMax:'',
     promoMin:'', promoMax:'', ctMin:'', ctMax:'',
@@ -3649,6 +3671,7 @@ function renderProductsView(bizKey, side){
     <div class="filter-panel ${pvs.filterOpen?'open':''}" id="filterPanel">
       <p class="hint" style="margin:0 0 10px;">Fill in any combination of fields below — every filter you set is applied together.</p>
       <div class="filter-grid">
+        <div><label>📅 Show rates on date</label><input type="date" id="fRateDate" value="${esc(pvs.rateDate||'')}"/></div>
         <div><label>Product Name contains</label><input type="text" id="fName" value="${esc(pvs.fName)}"/></div>
         <div><label>Model No. contains</label><input type="text" id="fModel" value="${esc(pvs.fModel)}"/></div>
         <div><label>Min price</label><input type="number" id="fPriceMin" value="${pvs.priceMin}"/></div>
@@ -3686,6 +3709,7 @@ function renderProductsView(bizKey, side){
       </div>
     </div>
 
+    <div id="rateChip"></div>
     <div class="table-wrap">
       <table class="data-table" id="productsTable">
         <thead><tr>
@@ -3697,7 +3721,7 @@ function renderProductsView(bizKey, side){
   `;
 
   function currentFiltered(){
-    const filtered = getProducts(bizKey, side).filter(p=>{
+    const filtered = getProducts(bizKey, side).map(p=>withRateOn(p, pvs.rateDate)).filter(p=>{
       if(pvs.search && !((p.productName+' '+p.modelNumber).toLowerCase().includes(pvs.search.toLowerCase()))) return false;
       if(pvs.fName && !p.productName.toLowerCase().includes(pvs.fName.toLowerCase())) return false;
       if(pvs.fModel && !p.modelNumber.toLowerCase().includes(pvs.fModel.toLowerCase())) return false;
@@ -3719,6 +3743,7 @@ function renderProductsView(bizKey, side){
   }
   function refreshTable(){
     const filtered = currentFiltered();
+    document.getElementById('rateChip').innerHTML = pvs.rateDate ? `<div style="margin:0 0 8px;"><span class="badge-count" style="background:#E3F2FD; color:#0D47A1;">📅 Price and promo rates shown as on ${esc(fmtDateNice(pvs.rateDate))} (Filter → Reset to go back to today's rates)</span></div>` : '';
     const tbody = document.getElementById('productsTbody');
     tbody.innerHTML = filtered.length===0
       ? `<tr><td colspan="11">${emptyState('📦', 'No products yet', `Click “+ Add Product” to build your product master for ${esc(bizName(bizKey))}.`)}</td></tr>`
@@ -3735,10 +3760,11 @@ function renderProductsView(bizKey, side){
             <td class="right mono">${ach}</td>
             <td class="right mono">${fmtMoney(p.spQty||0)}</td>
             <td class="right mono">${fmtMoney(p.ctQty||0)}</td>
-            <td><button class="btn btn-sm btn-ghost" data-edit="${p.id}" type="button">Edit</button> <button class="btn btn-sm btn-danger" data-del="${p.id}" type="button">Delete</button></td>
+            <td><button class="btn btn-sm btn-ghost" data-edit="${p.id}" type="button">Edit</button> <button class="btn btn-sm btn-ghost" data-rates="${p.id}" type="button" title="Date-wise rates">📅${(p.rates&&p.rates.length>1)?' '+p.rates.length:''}</button> <button class="btn btn-sm btn-danger" data-del="${p.id}" type="button">Delete</button></td>
           </tr>`;
         }).join('');
     tbody.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>openProductModal(bizKey, b.dataset.edit, side));
+    tbody.querySelectorAll('[data-rates]').forEach(b=>b.onclick=()=>openRatesModal(bizKey, b.dataset.rates, side, refreshTable));
     tbody.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{
       confirmDialog('Delete this product?','The product moves to the Recycle Bin (kept 60 days, with an Undo right after).', ()=>{
         saveProducts(bizKey, getProducts(bizKey, side).filter(p=>p.id!==b.dataset.del), {side});
@@ -3752,7 +3778,7 @@ function renderProductsView(bizKey, side){
   refreshTable();
 
   document.getElementById('btnAdd').onclick = ()=>openProductModal(bizKey, null, side);
-  document.getElementById('btnPrint').onclick = ()=>printProductsTable(bizKey, currentFiltered(), side);
+  document.getElementById('btnPrint').onclick = ()=>printProductsTable(bizKey, currentFiltered(), side, pvs.rateDate);
   document.getElementById('btnExcel').onclick = ()=>exportProductsExcel(bizKey, currentFiltered(), side);
   document.getElementById('btnSaveAll').onclick = ()=>toast('Product data saved');
   document.getElementById('btnClear').onclick = ()=>{
@@ -3762,7 +3788,9 @@ function renderProductsView(bizKey, side){
   };
   document.getElementById('btnTransfer').onclick = ()=>openDataTransferModal(bizKey, pvs, side);
   document.getElementById('btnFilter').onclick = ()=>{ pvs.filterOpen=!pvs.filterOpen; document.getElementById('filterPanel').classList.toggle('open', pvs.filterOpen); };
+  document.getElementById('fRateDate').onchange = ()=>{ readPVSFields(); pvs.filterOpen = true; refreshTable(); };
   function readPVSFields(){
+    pvs.rateDate = document.getElementById('fRateDate').value;
     pvs.fName = document.getElementById('fName').value;
     pvs.fModel = document.getElementById('fModel').value;
     pvs.priceMin = document.getElementById('fPriceMin').value;
@@ -3842,7 +3870,7 @@ function openProductModal(bizKey, productId, side){
       </div>
       <div class="field-row">
         <div class="field"><label>Low-stock alert at (qty)</label><input type="number" id="pMin" min="0" step="1" value="0"/><span class="hint">0 = use the default level from Settings.</span></div>
-        <div></div>
+        ${existing ? '<div class="field"><label>Rate effective from (optional)</label><input type="date" id="pFrom"/><span class="hint">Set this when you change Price or Promo amounts: memos dated on or after it use the new rate, earlier memos keep the old rate. Empty = change for ALL dates, old memos too.</span></div>' : '<div></div>'}
       </div>`;
   }
   function fillForm(vals){
@@ -3926,7 +3954,17 @@ function openProductModal(bizKey, productId, side){
 
       function doSaveExisting(){
         const data = readForm(); if(!data) return;
-        const rec = { id: existing.id, ...data };
+        const rec = { ...existing, ...data, id: existing.id };
+        const from = (document.getElementById('pFrom')||{}).value || '';
+        const chg = (Number(existing.price)||0)!==data.price || (Number(existing.spQty)||0)!==data.spQty || (Number(existing.ctQty)||0)!==data.ctQty;
+        if(chg && from){
+          const rows = rateRows(existing) ? existing.rates.map(r=>({...r})) : [{from:'', price:Number(existing.price)||0, sp:Number(existing.spQty)||0, ct:Number(existing.ctQty)||0}];
+          const i = rows.findIndex(r=>r.from===from), nr = {from, price:data.price, sp:data.spQty, ct:data.ctQty};
+          if(i>=0) rows[i] = nr; else rows.push(nr);
+          applyRates(rec, rows);
+        } else if(chg && rateRows(existing)){
+          toast('This product has dated rates - choose "Rate effective from" for this change, or use the 📅 button to edit a row','danger'); return;
+        }
         const list = getProducts(bizKey, side);
         list[list.findIndex(p=>p.id===existing.id)] = rec;
         saveProducts(bizKey, list, {side});
@@ -3989,6 +4027,38 @@ function openProductModal(bizKey, productId, side){
   });
 }
 
+/* v4.10.2 - date-wise rate history of one product */
+function openRatesModal(bizKey, productId, side, onDone){
+  side = side==='target' ? 'target' : 'promo';
+  const prod = getProducts(bizKey, side).find(p=>p.id===productId); if(!prod) return;
+  let rows = rateRows(prod) ? prod.rates.map(r=>({...r})) : [{from:'', price:Number(prod.price)||0, sp:Number(prod.spQty)||0, ct:Number(prod.ctQty)||0}];
+  const inp = (c,v)=>`<input type="number" class="${c}" min="0" step="0.01" value="${v}" style="width:100px"/>`;
+  const rowHtml = (r,i)=>`<tr><td><input type="date" class="rf" value="${esc(r.from||'')}"/>${i===0?'<div class="text-soft" style="font-size:11px;">empty = all earlier dates</div>':''}</td><td>${inp('rp',r.price)}</td><td>${inp('rs',r.sp)}</td><td>${inp('rc',r.ct)}</td><td><button class="btn btn-sm btn-danger" data-rm="${i}" type="button">✕</button></td></tr>`;
+  openModal({
+    title:'Date-wise rates — '+prod.productName+' · '+prod.modelNumber,
+    bodyHtml:`<p class="hint" style="margin:0 0 10px;">A rate is used for memos dated from its date until the next row. The first row also covers every earlier date. Old memos keep their old rate, new memos use the new rate.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>From date</th><th>Price</th><th>Promo (Salesperson)</th><th>Promo (Contractor)</th><th></th></tr></thead><tbody id="rtBody"></tbody></table></div>`,
+    footerHtml:`<button class="btn btn-ghost" data-cancel type="button">Cancel</button><button class="btn" id="btnRtAdd" type="button">+ Add rate row</button><button class="btn btn-primary" id="btnRtSave" type="button">Save Rates</button>`,
+    onMount(api){
+      const body = ()=>api.overlay.querySelector('#rtBody');
+      function read(){ rows = Array.from(body().querySelectorAll('tr')).map(tr=>({from:tr.querySelector('.rf').value, price:tr.querySelector('.rp').value, sp:tr.querySelector('.rs').value, ct:tr.querySelector('.rc').value})); }
+      function draw(){
+        body().innerHTML = rows.map(rowHtml).join('');
+        body().querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ read(); if(rows.length<2){ toast('At least one rate row is needed','danger'); return; } rows.splice(+b.dataset.rm,1); draw(); });
+      }
+      draw();
+      api.overlay.querySelector('[data-cancel]').onclick = api.close;
+      api.overlay.querySelector('#btnRtAdd').onclick = ()=>{ read(); const l = rows[rows.length-1]; rows.push({from:todayStr(), price:l.price, sp:l.sp, ct:l.ct}); draw(); };
+      api.overlay.querySelector('#btnRtSave').onclick = ()=>{
+        read();
+        if(new Set(rows.map(r=>r.from)).size !== rows.length){ toast('Two rows have the same date','danger'); return; }
+        const list = getProducts(bizKey, side), i = list.findIndex(p=>p.id===productId); if(i<0) return;
+        const rec = {...list[i]}; applyRates(rec, rows); list[i] = rec;
+        saveProducts(bizKey, list, {side});
+        toast('Rates saved'); api.close(); if(onDone) onDone();
+      };
+    }
+  });
+}
 function openDataTransferModal(bizKey, pvs, side){
   side = side==='target' ? 'target' : 'promo';
   const others = BUSINESSES.filter(b=>b.key!==bizKey);
@@ -4101,11 +4171,11 @@ function openEntryTransferModal(bizKey, name, mode, selectedIds, filteredEntries
   });
 }
 
-function printProductsTable(bizKey, rows, side){
+function printProductsTable(bizKey, rows, side, rd){
   side = side==='target' ? 'target' : 'promo';
   const headers = ['SL','Product Name','Model No.','Price','Qty','Target Qty','Achieved','Promo ৳/unit (Salesperson)','Promo ৳/unit (Contractor)'];
   const body = rows.map((p,i)=>[i+1, p.productName, p.modelNumber, Number(p.price).toFixed(2), p.quantity, p.targetQuantity, achievedQtyForProduct(bizKey,p,side), Number(p.spQty||0).toFixed(2), Number(p.ctQty||0).toFixed(2)]);
-  pdfFromRows('Product Details'+(side==='target' ? ' (Sales Target)' : ' (Promotional Sales)')+' — '+bizName(bizKey), headers, body, bizName(bizKey)+(side==='target' ? '_target' : '_promo')+'_products');
+  pdfFromRows('Product Details'+(side==='target' ? ' (Sales Target)' : ' (Promotional Sales)')+' — '+bizName(bizKey)+(rd?' — rates as on '+rd:''), headers, body, bizName(bizKey)+(side==='target' ? '_target' : '_promo')+'_products');
 }
 function exportProductsExcel(bizKey, rows, side){
   side = side==='target' ? 'target' : 'promo';
@@ -5785,12 +5855,12 @@ function rankSalesmen(keys, scope, df, dt, mode){
    A memo line that has only a product name stays under that name (no model is picked for it).
    Amount = the memo's total; when a memo has several products the total is shared between them
    by list value (quantity × price) or, when prices are not set, by quantity. */
-function itemListValue(prods, it){
+function itemListValue(prods, it, date){
   const q = Number(it.qty)||0; if(!q) return 0;
   const model = String(it.modelNumber||'').trim(), nm = normName(it.productName);
   let price = 0;
-  if(model){ const p = prods.find(x=>x.modelNumber===model); if(p) price = Number(p.price)||0; }
-  if(!price && nm){ const ps = prods.filter(x=>normName(x.productName)===nm && Number(x.price)>0); if(ps.length) price = ps.reduce((a,x)=>a+Number(x.price),0)/ps.length; }
+  if(model){ const p = prods.find(x=>x.modelNumber===model); if(p) price = rateAt(p, date).price; }
+  if(!price && nm){ const ps = prods.filter(x=>normName(x.productName)===nm && Number(x.price)>0); if(ps.length) price = ps.reduce((a,x)=>a+rateAt(x,date).price,0)/ps.length; }
   return q*price;
 }
 function memoLineAmounts(prods, e){
@@ -5798,7 +5868,7 @@ function memoLineAmounts(prods, e){
   if(!lines.length) return [];
   const total = Number(e.total)||0;
   if(lines.length===1) return [{it:lines[0], amount:total}];
-  let w = lines.map(it=>itemListValue(prods, it)), sw = w.reduce((a,x)=>a+x, 0);
+  let w = lines.map(it=>itemListValue(prods, it, e.date)), sw = w.reduce((a,x)=>a+x, 0);
   if(sw<=0){ w = lines.map(it=>Number(it.qty)||0); sw = w.reduce((a,x)=>a+x, 0); }
   return lines.map((it,i)=>({it, amount: sw>0 ? total*w[i]/sw : 0}));
 }
