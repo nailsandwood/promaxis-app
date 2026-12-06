@@ -669,7 +669,7 @@ td.sel-cell input, th.sel-cell input{width:19px; height:19px; cursor:pointer; ve
 (function(){
 "use strict";
 
-const APP_VERSION = "4.10.3";
+const APP_VERSION = "4.10.4";
 
 const BUSINESSES = [
   {key:"nails_wood",     name:"Nails & Wood"},
@@ -3664,7 +3664,7 @@ function renderProductsView(bizKey, side){
       <div class="search-box"><span class="ic">🔎</span><input id="searchInput" type="text" name="pmx_search" autocomplete="off" spellcheck="false" placeholder="Search product or model…" value="${esc(pvs.search)}"/></div>
       <button class="btn" id="btnFilter" type="button">▾ Filter</button>
       <button class="btn btn-accent" id="btnTransfer" type="button">⇄ Data Transfer</button>
-      <button class="btn btn-accent" id="btnBulkRates" type="button">📅 Bulk Rate Update</button>
+      <button class="btn btn-accent" id="btnBulkRates" type="button">📅 Set Rate Date</button>
       <span class="spacer"></span>
       <button class="btn btn-danger" id="btnClear" type="button">Clear Data</button>
     </div>
@@ -3872,7 +3872,7 @@ function openProductModal(bizKey, productId, side){
       </div>
       <div class="field-row">
         <div class="field"><label>Low-stock alert at (qty)</label><input type="number" id="pMin" min="0" step="1" value="0"/><span class="hint">0 = use the default level from Settings.</span></div>
-        ${existing ? '<div class="field"><label>Rate effective from (optional)</label><input type="date" id="pFrom"/><span class="hint">Set this when you change Price or Promo amounts: memos dated on or after it use the new rate, earlier memos keep the old rate. Empty = change for ALL dates, old memos too.</span></div>' : '<div></div>'}
+        ${existing ? '<div class="field"><label>Rate effective from (optional)</label><input type="date" id="pFrom"/><span class="hint">Set this when you change Price or Promo amounts: memos dated on or after it use the new rate, earlier memos keep the old rate. Empty: a product with dated rates changes only its latest rate (older rates stay); a product without dated rates changes for ALL dates.</span></div>' : '<div></div>'}
       </div>`;
   }
   function fillForm(vals){
@@ -3965,7 +3965,9 @@ function openProductModal(bizKey, productId, side){
           if(i>=0) rows[i] = nr; else rows.push(nr);
           applyRates(rec, rows);
         } else if(chg && rateRows(existing)){
-          toast('This product has dated rates - choose "Rate effective from" for this change, or use the 📅 button to edit a row','danger'); return;
+          const rows = existing.rates.map(r=>({...r})), l = rows[rows.length-1];
+          l.price = data.price; l.sp = data.spQty; l.ct = data.ctQty;
+          applyRates(rec, rows);   /* only the latest rate (from its date onward) changes; older rates stay */
         }
         const list = getProducts(bizKey, side);
         list[list.findIndex(p=>p.id===existing.id)] = rec;
@@ -4029,94 +4031,34 @@ function openProductModal(bizKey, productId, side){
   });
 }
 
-/* v4.10.3 - one date for many products: rates come from an Excel file, matched by Model No. */
-function parseRateSheet(wb, bizKey, side){
-  const cands = [];
-  wb.SheetNames.forEach(n=>{
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[n], {header:1});
-    const hi = rows.findIndex(r=>Array.isArray(r) && r.some(c=>/model/i.test(String(c||''))));
-    if(hi<0) return;
-    const h = rows[hi].map(c=>String(c||'').toLowerCase());
-    const col = (re, not)=>h.findIndex(x=>re.test(x) && !(not && not.test(x)));
-    const mi = col(/model/), pi = col(/price/); if(mi<0 || pi<0) return;
-    let si = col(/salesperson|sales person/); if(si<0) si = col(/promo/, /contractor/);
-    cands.push({n, rows:rows.slice(hi+1), mi, pi, si, ci:col(/contractor/), bi:col(/business/)});
-  });
-  const c = cands.find(x=>/target/i.test(x.n) === (side==='target')) || cands[0];
-  if(!c) return null;
-  const bn = String(bizName(bizKey)).trim().toLowerCase();
-  return c.rows.filter(r=>r && r[c.mi]!==undefined && r[c.mi]!=='' && (c.bi<0 || String(r[c.bi]||'').trim().toLowerCase()===bn))
-    .map(r=>({model:String(r[c.mi]).trim(), price:Number(r[c.pi])||0, sp:c.si<0?null:(Number(r[c.si])||0), ct:c.ci<0?null:(Number(r[c.ci])||0)}));
-}
+/* v4.10.4 - Set Rate Date: one date for ALL products of this list. Every product keeps its CURRENT rates for memos before the date;
+   from the date onward the product has its own (latest) rate row, which the normal Edit / Excel import then changes. */
 function openBulkRatesModal(bizKey, side, onDone){
   side = side==='target' ? 'target' : 'promo';
-  let fileRows = null;
+  const count = getProducts(bizKey, side).length;
   openModal({
-    title:'Bulk Rate Update — '+bizName(bizKey)+(side==='target' ? ' (Sales Target list)' : ' (Promotional list)'), wide:true,
-    bodyHtml:`<div class="field"><label>Rates date (one date for all products)</label><input type="date" id="brDate" value="${todayStr()}"/></div>
-      <div class="field"><label>The rates in the Excel are…</label>
-        <div class="checkbox-row"><input type="radio" name="brMode" value="new" id="brNew" checked/><label for="brNew" style="margin:0;">NEW rates - they start on this date (memos before this date keep the current rate)</label></div>
-        <div class="checkbox-row" style="margin-top:6px;"><input type="radio" name="brMode" value="old" id="brOld"/><label for="brOld" style="margin:0;">OLD rates - used BEFORE this date (the products already show the new rates, which start on this date)</label></div></div>
-      <div class="field"><label>Excel file</label><input type="file" id="brFile" accept=".xlsx,.xls"/>
-        <span class="hint">Use the Excel from the "⇩ Convert Excel" button (or a full Excel backup). Change the Price / Promo columns in Excel, keep Model No. as it is. Only products whose rate really differs are changed. Take a JSON backup first.</span></div>
-      <div id="brInfo" class="hint"></div>`,
-    footerHtml:`<button class="btn btn-ghost" data-cancel type="button">Cancel</button><button class="btn btn-primary" id="btnBrApply" type="button">Apply to all</button>`,
+    title:'Set Rate Date — '+bizName(bizKey)+(side==='target' ? ' (Sales Target list)' : ' (Promotional list)'),
+    bodyHtml:`<div class="field"><label>New rates start from (one date for all ${count} products)</label><input type="date" id="brDate" value=""/></div>
+      <p class="hint" style="margin:0 0 8px;"><b>1.</b> Choose the date and press Apply. Every product keeps its CURRENT Price and Promo for all memos before this date.</p>
+      <p class="hint" style="margin:0 0 8px;"><b>2.</b> Then update Price / Promo as usual (Edit, or Back Up → Import Excel). The new rates run from this date onward only. Old memos and old months do not change.</p>
+      <p class="hint" style="margin:0;">Do this BEFORE you change the rates. Take a JSON backup first.</p>`,
+    footerHtml:`<button class="btn btn-ghost" data-cancel type="button">Cancel</button><button class="btn btn-primary" id="btnBrApply" type="button">Apply</button>`,
     onMount(api){
-      const $ = id=>api.overlay.querySelector('#'+id), mode = ()=>api.overlay.querySelector('input[name=brMode]:checked').value;
       api.overlay.querySelector('[data-cancel]').onclick = api.close;
-      function plan(){
-        const list = getProducts(bizKey, side), by = new Map(list.map(p=>[String(p.modelNumber||'').trim(), p]));
-        const ch = new Map(), o = {ch, same:0, none:0, skip:0};
-        fileRows.forEach(f=>{
-          const p = by.get(f.model); if(!p){ o.none++; return; }
-          const cur = rateAt(p, ''), nv = {price:f.price, sp:f.sp==null?cur.sp:f.sp, ct:f.ct==null?cur.ct:f.ct};
-          if(nv.price===cur.price && nv.sp===cur.sp && nv.ct===cur.ct){ o.same++; return; }
-          if(mode()==='old' && rateRows(p)){ o.skip++; return; }
-          ch.set(p.id, {p, cur, nv});
+      api.overlay.querySelector('#btnBrApply').onclick = ()=>{
+        const D = api.overlay.querySelector('#brDate').value;
+        if(!D){ toast('Choose the date','danger'); return; }
+        const list = getProducts(bizKey, side); let n = 0, skip = 0;
+        list.forEach((p,i)=>{
+          const cur = rateAt(p, ''), rec = {...p};
+          if(rateRows(p)){
+            if(D > p.rates[p.rates.length-1].from){ const rows = p.rates.map(r=>({...r})); rows.push({from:D, price:cur.price, sp:cur.sp, ct:cur.ct}); applyRates(rec, rows); list[i] = rec; n++; } else skip++;
+          } else { applyRates(rec, [{from:'', price:cur.price, sp:cur.sp, ct:cur.ct}, {from:D, price:cur.price, sp:cur.sp, ct:cur.ct}]); list[i] = rec; n++; }
         });
-        return o;
-      }
-      function show(){
-        if(!fileRows) return;
-        const o = plan(), D = $('brDate').value, m = mode();
-        const ex = Array.from(o.ch.values()).slice(0,5).map(x=>m==='new'
-          ? `${esc(x.p.modelNumber)}: price ${x.cur.price} → ${x.nv.price}, promo ${x.cur.sp} → ${x.nv.sp}`
-          : `${esc(x.p.modelNumber)}: before ${esc(D)} price ${x.nv.price}, promo ${x.nv.sp} (from ${esc(D)}: ${x.cur.price}, ${x.cur.sp})`).join('<br>');
-        $('brInfo').innerHTML = `<b>${o.ch.size}</b> product(s) will change · ${o.same} same rate · ${o.none} not found in this list${o.skip?` · ${o.skip} skipped (already have dated rates, use their 📅 button)`:''}${ex?'<br><br>'+ex:''}`;
-      }
-      $('brFile').onchange = ()=>{
-        const f = $('brFile').files[0]; if(!f) return;
-        const rd = new FileReader();
-        rd.onload = ev=>{
-          try{
-            const rows = parseRateSheet(XLSX.read(ev.target.result, {type:'array'}), bizKey, side);
-            if(!rows || !rows.length){ fileRows = null; $('brInfo').textContent = 'No product rows with Model No. and Price columns were found in this file.'; return; }
-            fileRows = rows; show();
-          }catch(err){ fileRows = null; $('brInfo').textContent = 'Could not read this Excel file.'; }
-        };
-        rd.readAsArrayBuffer(f);
-      };
-      $('brDate').onchange = show;
-      api.overlay.querySelectorAll('input[name=brMode]').forEach(r=>r.onchange = show);
-      $('btnBrApply').onclick = ()=>{
-        const D = $('brDate').value;
-        if(!D){ toast('Choose the rates date','danger'); return; }
-        if(!fileRows){ toast('Choose the Excel file first','danger'); return; }
-        const o = plan(); if(!o.ch.size){ toast('No product needs a change','danger'); return; }
-        const list = getProducts(bizKey, side), idx = new Map(list.map((p,i)=>[p.id,i])), m = mode();
-        o.ch.forEach(({p, cur, nv})=>{
-          const rec = {...list[idx.get(p.id)]};
-          if(m==='new'){
-            const rows = rateRows(rec) ? rec.rates.map(r=>({...r})) : [{from:'', price:cur.price, sp:cur.sp, ct:cur.ct}];
-            const k = rows.findIndex(r=>r.from===D), nr = {from:D, price:nv.price, sp:nv.sp, ct:nv.ct};
-            if(k>=0) rows[k] = nr; else rows.push(nr);
-            applyRates(rec, rows);
-          } else applyRates(rec, [{from:'', price:nv.price, sp:nv.sp, ct:nv.ct}, {from:D, price:cur.price, sp:cur.sp, ct:cur.ct}]);
-          list[idx.get(p.id)] = rec;
-        });
+        if(!n){ toast('Nothing to do - every product already has a rate from this date or later','danger'); return; }
         saveProducts(bizKey, list, {side, silent:true});
-        auditAdd([{act:'edit', biz:bizKey, txt:`Bulk rate update (${m==='new'?'new rates from':'old rates before'} ${D}): ${o.ch.size} product(s)${side==='target'?' [Sales Target list]':''}`}]);
-        toast(o.ch.size+' product(s) updated'); api.close(); if(onDone) onDone();
+        auditAdd([{act:'edit', biz:bizKey, txt:`Rate date set to ${D}: ${n} product(s)${skip?`, ${skip} skipped`:''}${side==='target'?' [Sales Target list]':''}`}]);
+        toast('Rate date set for '+n+' product(s). Now update the rates - they run from '+D+' onward'); api.close(); if(onDone) onDone();
       };
     }
   });
@@ -4908,7 +4850,11 @@ function renderBackup(){
               const list = getProducts(bizKey, pside);
               parsed.forEach(p=>{
                 const idx = list.findIndex(x=>x.modelNumber.toLowerCase()===p.modelNumber.toLowerCase());
-                if(idx>=0) list[idx] = {...list[idx], ...p}; else list.push({id:uid(), ...p});
+                if(idx>=0){
+                  const old = list[idx], rec = {...old, ...p};
+                  if(rateRows(old)){ const rows = old.rates.map(r=>({...r})), l = rows[rows.length-1]; l.price = p.price; l.sp = p.spQty; l.ct = p.ctQty; applyRates(rec, rows); }   /* dated rates: only the latest rate changes */
+                  list[idx] = rec;
+                } else list.push({id:uid(), ...p});
               });
               saveProducts(bizKey, list, {label:'Excel import', side:pside});
               toast('Products imported'); route();

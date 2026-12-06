@@ -1,4 +1,4 @@
-PROMAXIS v4.10.3
+PROMAXIS v4.10.4
 ================
 
 Files (upload ALL of them into the same folder, e.g. your GitHub Pages repo):
@@ -210,3 +210,12 @@ NEW IN 4.10.3  -  Bulk Rate Update (one date for ALL products)
                    The old rates are used before the chosen date; today's rates start on the chosen date.
   Matching       : by Model No. Only products whose rate really differs are changed. Products that already have dated rates are skipped in OLD mode (use their 📅 button).
   Safety         : take a JSON backup first. The Audit Log gets one line for the whole update.
+
+
+NEW IN 4.10.4  -  "Set Rate Date" replaces the Excel step of Bulk Rate Update
+  Where          : Product Details -> "📅 Set Rate Date" (works on the list you are in: Promotional or Sales Target).
+  How            : 1. BEFORE changing any rate: choose ONE date, press Apply. Every product keeps its current rates for memos before that date.
+                   2. Now update Price / Promo as usual (Edit form, or Back Up -> Import Excel). The new rates run from that date onward only. Old memos do not change.
+  Next month     : repeat step 1 with the next date, then update the rates again.
+  Edit rule      : a product with dated rates changes only its LATEST rate when you edit it (or import Excel). Older rates stay. 📅 on a product shows all its rates.
+  See old rates  : Filter -> "Show rates on date".
