@@ -1,4 +1,4 @@
-PROMAXIS v4.10.2
+PROMAXIS v4.10.3
 ================
 
 Files (upload ALL of them into the same folder, e.g. your GitHub Pages repo):
@@ -199,3 +199,14 @@ NEW IN 4.10.2  -  date-wise rates (Price, Promo Salesperson, Promo Contractor)
   Memo form      : the "Products value" check follows the memo date; changing the date updates it.
   Backups        : JSON backup and Drive sync keep the rate history. The Excel Product sheet shows the latest rate only.
   Not changed    : memo totals typed on memos, stock, targets, accounts, Google sign-in.
+
+
+NEW IN 4.10.3  -  Bulk Rate Update (one date for ALL products)
+  Where          : Product Details -> "📅 Bulk Rate Update" (works on the list you are in: Promotional or Sales Target).
+  How            : 1. Press "⇩ Convert Excel", change the Price / Promo columns in Excel (keep Model No.).   2. Open Bulk Rate Update, choose ONE date and the Excel file.
+                   3. It shows how many products will change (with examples). Press "Apply to all".
+  NEW rates      : the Excel holds the new rates. They start on the chosen date; memos before it keep the current rate.
+  OLD rates      : use this if the products already show the new rates. The Excel holds the OLD rates (a full Excel backup from before the change also works).
+                   The old rates are used before the chosen date; today's rates start on the chosen date.
+  Matching       : by Model No. Only products whose rate really differs are changed. Products that already have dated rates are skipped in OLD mode (use their 📅 button).
+  Safety         : take a JSON backup first. The Audit Log gets one line for the whole update.
