@@ -1,4 +1,4 @@
-PROMAXIS v4.10.4
+PROMAXIS v4.10.5
 ================
 
 Files (upload ALL of them into the same folder, e.g. your GitHub Pages repo):
@@ -219,3 +219,13 @@ NEW IN 4.10.4  -  "Set Rate Date" replaces the Excel step of Bulk Rate Update
   Next month     : repeat step 1 with the next date, then update the rates again.
   Edit rule      : a product with dated rates changes only its LATEST rate when you edit it (or import Excel). Older rates stay. 📅 on a product shows all its rates.
   See old rates  : Filter -> "Show rates on date".
+
+
+NEW IN 4.10.5  -  memo product list + duplicate products
+  Memo product list : Product Details -> tick the products you want -> "✔ Show Selected in Memo". Memo Add Entry then shows ONLY those products
+                      (Product Name and Model No. lists). The other products stay in Product Details with a "Hidden in memo" tag. "↺ Show All in Memo" brings all back.
+                      Old memos do not change, and an old memo being edited still shows its own product. Works separately for the Promotional list and the Sales Target list.
+                      Filter -> "In Memo product list" shows Shown / Hidden products.
+  Duplicate products: products with the same Product Name AND the same Model No. (capital letters / extra spaces ignored) are shown in red with a "Duplicate" tag,
+                      and a warning line appears above the table. Filter -> "Duplicate status" lists them side by side. "🧹 Remove Duplicates" keeps the first copy of
+                      each group and moves the extra copies to the Recycle Bin (Undo is shown right after). You can also delete a single row with its own Delete button.

@@ -669,7 +669,7 @@ td.sel-cell input, th.sel-cell input{width:19px; height:19px; cursor:pointer; ve
 (function(){
 "use strict";
 
-const APP_VERSION = "4.10.4";
+const APP_VERSION = "4.10.5";
 
 const BUSINESSES = [
   {key:"nails_wood",     name:"Nails & Wood"},
@@ -1352,6 +1352,17 @@ function productFor(products, it){
 }
 /* v4.10.2 - date-wise rates. p.rates = [{from,price,sp,ct}] (ascending by date); price/spQty/ctQty always mirror the LAST row,
    so every older screen keeps working. A rate row is used for memos dated from its date until the next row; the first row also covers earlier dates. */
+/* v4.10.5 - duplicate products = same Product Name AND same Model No. (case / extra spaces ignored) */
+function pdKey(p){
+  const f = x=>String(x||'').trim().replace(/\s+/g,' ').toLowerCase(), n = f(p.productName), m = f(p.modelNumber);
+  return (n||m) ? n+'|'+m : '';
+}
+function productDupIds(list){
+  const g = {}, ids = new Set();
+  list.forEach(p=>{ const k = pdKey(p); if(k) (g[k] = g[k]||[]).push(p.id); });
+  Object.values(g).forEach(a=>{ if(a.length>1) a.forEach(id=>ids.add(id)); });
+  return ids;
+}
 function rateRows(p){ return (p && Array.isArray(p.rates) && p.rates.length>1) ? p.rates : null; }
 function rateAt(p, date){
   const R = rateRows(p), d = date || '9999-12-31';
@@ -3034,13 +3045,15 @@ function openSalesEntryModal(bizKey, entryId, lockedSalesman, mode){
      build up in one sitting is saved together in a single action. */
   let staged = [];
 
+  const memoProducts = products.filter(p=>!p.hideInMemo);   /* v4.10.5: only products chosen in Product Details */
   function nameOptions(sel){
-    const names = distinctProductNames(products);
-    if(names.length===0) return `<option value="">— add products first —</option>`;
+    const names = distinctProductNames(memoProducts).slice();
+    if(sel && !names.includes(sel) && products.some(p=>p.productName===sel)) names.push(sel);   /* an old memo keeps its product */
+    if(names.length===0) return `<option value="">— ${products.length ? 'no product is shown for memos (see Product Details)' : 'add products first'} —</option>`;
     return `<option value="">Select product…</option>` + names.map(n=>`<option value="${esc(n)}" ${n===sel?'selected':''}>${esc(n)}</option>`).join('');
   }
   function modelOptions(pname, sel){
-    const list = products.filter(p=>!pname || p.productName===pname);
+    const list = products.filter(p=>(!p.hideInMemo || p.modelNumber===sel) && (!pname || p.productName===pname));
     if(list.length===0) return `<option value="">— select product —</option>`;
     return `<option value="">Select model…</option>` + list.map(p=>`<option value="${esc(p.modelNumber)}" ${p.modelNumber===sel?'selected':''}>${esc(p.modelNumber)}</option>`).join('');
   }
@@ -3608,7 +3621,7 @@ function exportSalesExcel(bizKey, rows, salesmanLabel){
 const productsViewState = {};
 function blankPVS(){
   return {
-    fName:'', fModel:'', rateDate:'',
+    fName:'', fModel:'', rateDate:'', fDup:'', fMemo:'',
     priceMin:'', priceMax:'', qtyMin:'', qtyMax:'',
     targetMin:'', targetMax:'', achievedMin:'', achievedMax:'',
     promoMin:'', promoMax:'', ctMin:'', ctMax:'',
@@ -3661,6 +3674,9 @@ function renderProductsView(bizKey, side){
       <button class="btn" id="btnExcel" type="button">⇩ Convert Excel</button>
       <button class="btn" id="btnSaveAll" type="button">💾 Save</button>
       <button class="btn btn-danger" id="btnDeleteSel" type="button">Delete Selected</button>
+      <button class="btn btn-danger" id="btnRemoveDup" type="button">🧹 Remove Duplicates</button>
+      <button class="btn btn-accent" id="btnMemoShow" type="button">✔ Show Selected in Memo</button>
+      <button class="btn" id="btnMemoAll" type="button">↺ Show All in Memo</button>
       <div class="search-box"><span class="ic">🔎</span><input id="searchInput" type="text" name="pmx_search" autocomplete="off" spellcheck="false" placeholder="Search product or model…" value="${esc(pvs.search)}"/></div>
       <button class="btn" id="btnFilter" type="button">▾ Filter</button>
       <button class="btn btn-accent" id="btnTransfer" type="button">⇄ Data Transfer</button>
@@ -3673,6 +3689,8 @@ function renderProductsView(bizKey, side){
       <p class="hint" style="margin:0 0 10px;">Fill in any combination of fields below — every filter you set is applied together.</p>
       <div class="filter-grid">
         <div><label>📅 Show rates on date</label><input type="date" id="fRateDate" value="${esc(pvs.rateDate||'')}"/></div>
+        <div><label>Duplicate status</label><select id="fDup"><option value="">All</option><option value="dup" ${pvs.fDup==='dup'?'selected':''}>Duplicates only</option><option value="uniq" ${pvs.fDup==='uniq'?'selected':''}>Not duplicate</option></select></div>
+        <div><label>In Memo product list</label><select id="fMemo"><option value="">All</option><option value="shown" ${pvs.fMemo==='shown'?'selected':''}>Shown in memo</option><option value="hidden" ${pvs.fMemo==='hidden'?'selected':''}>Hidden from memo</option></select></div>
         <div><label>Product Name contains</label><input type="text" id="fName" value="${esc(pvs.fName)}"/></div>
         <div><label>Model No. contains</label><input type="text" id="fModel" value="${esc(pvs.fModel)}"/></div>
         <div><label>Min price</label><input type="number" id="fPriceMin" value="${pvs.priceMin}"/></div>
@@ -3710,7 +3728,7 @@ function renderProductsView(bizKey, side){
       </div>
     </div>
 
-    <div id="rateChip"></div>
+    <div id="dupChip"></div><div id="rateChip"></div>
     <div class="table-wrap">
       <table class="data-table" id="productsTable">
         <thead><tr>
@@ -3722,6 +3740,7 @@ function renderProductsView(bizKey, side){
   `;
 
   function currentFiltered(){
+    const dupIdsF = productDupIds(getProducts(bizKey, side));
     const filtered = getProducts(bizKey, side).map(p=>withRateOn(p, pvs.rateDate)).filter(p=>{
       if(pvs.search && !((p.productName+' '+p.modelNumber).toLowerCase().includes(pvs.search.toLowerCase()))) return false;
       if(pvs.fName && !p.productName.toLowerCase().includes(pvs.fName.toLowerCase())) return false;
@@ -3738,22 +3757,30 @@ function renderProductsView(bizKey, side){
       if(pvs.promoMax!=='' && Number(p.spQty||0) > Number(pvs.promoMax)) return false;
       if(pvs.ctMin!=='' && Number(p.ctQty||0) < Number(pvs.ctMin)) return false;
       if(pvs.ctMax!=='' && Number(p.ctQty||0) > Number(pvs.ctMax)) return false;
+      if(pvs.fDup==='dup' && !dupIdsF.has(p.id)) return false;
+      if(pvs.fDup==='uniq' && dupIdsF.has(p.id)) return false;
+      if(pvs.fMemo==='shown' && p.hideInMemo) return false;
+      if(pvs.fMemo==='hidden' && !p.hideInMemo) return false;
       return true;
     });
-    return sortProducts(filtered, pvs.sortBy, pvs.sortDir, bizKey, side);
+    const out = sortProducts(filtered, pvs.sortBy, pvs.sortDir, bizKey, side);
+    if(pvs.fDup==='dup') out.sort((a,b)=>{ const x = pdKey(a), y = pdKey(b); return x<y?-1:x>y?1:0; });   /* duplicates sit next to each other */
+    return out;
   }
   function refreshTable(){
     const filtered = currentFiltered();
     document.getElementById('rateChip').innerHTML = pvs.rateDate ? `<div style="margin:0 0 8px;"><span class="badge-count" style="background:#E3F2FD; color:#0D47A1;">📅 Price and promo rates shown as on ${esc(fmtDateNice(pvs.rateDate))} (Filter → Reset to go back to today's rates)</span></div>` : '';
     const tbody = document.getElementById('productsTbody');
+    const dupAll = productDupIds(getProducts(bizKey, side));
+    document.getElementById('dupChip').innerHTML = dupAll.size ? `<div style="margin:0 0 8px;"><span class="badge-count" style="background:#FDEBEC; color:#B42318;">⚠ ${dupAll.size} duplicate product row(s) (same Product Name + Model No.) are shown in red. Use Filter → Duplicate status, or 🧹 Remove Duplicates.</span></div>` : '';
     tbody.innerHTML = filtered.length===0
       ? `<tr><td colspan="11">${emptyState('📦', 'No products yet', `Click “+ Add Product” to build your product master for ${esc(bizName(bizKey))}.`)}</td></tr>`
       : filtered.map((p, idx)=>{
           const ach = achievedQtyForProduct(bizKey, p, side);
-          return `<tr data-id="${p.id}">
+          return `<tr data-id="${p.id}" class="${dupAll.has(p.id)?'row-duplicate':''}">
             <td><input type="checkbox" class="rowSel" data-id="${p.id}" ${pvs.selected.has(p.id)?'checked':''}/></td>
             <td class="mono">${idx+1}</td>
-            <td>${esc(p.productName)}</td>
+            <td>${esc(p.productName)}${dupAll.has(p.id)?' <span class="pill pill-dup">Duplicate</span>':''}${p.hideInMemo?' <span class="pill" style="background:#ECEFF1; color:#455A64;">Hidden in memo</span>':''}</td>
             <td class="mono">${esc(p.modelNumber)}</td>
             <td class="right mono">${fmtMoney(p.price)}</td>
             <td class="right mono">${p.quantity}</td>
@@ -3793,6 +3820,7 @@ function renderProductsView(bizKey, side){
   document.getElementById('fRateDate').onchange = ()=>{ readPVSFields(); pvs.filterOpen = true; refreshTable(); };
   function readPVSFields(){
     pvs.rateDate = document.getElementById('fRateDate').value;
+    pvs.fDup = document.getElementById('fDup').value; pvs.fMemo = document.getElementById('fMemo').value;
     pvs.fName = document.getElementById('fName').value;
     pvs.fModel = document.getElementById('fModel').value;
     pvs.priceMin = document.getElementById('fPriceMin').value;
@@ -3835,6 +3863,31 @@ function renderProductsView(bizKey, side){
     if(e.key==='Escape'){ searchInput.value=''; pvs.search=''; refreshTable(); }
   });
 
+  document.getElementById('btnRemoveDup').onclick = ()=>{
+    const list = getProducts(bizKey, side), seen = new Set(), remove = new Set();
+    list.forEach(p=>{ const k = pdKey(p); if(!k) return; if(seen.has(k)) remove.add(p.id); else seen.add(k); });
+    if(!remove.size){ toast('No duplicate products found'); return; }
+    confirmDialog(`Delete ${remove.size} duplicate product(s)?`, 'In each group of the same Product Name + Model No. the first one is kept. The extra copies (with their stock and target numbers) move to the Recycle Bin, where you can restore them.', ()=>{
+      saveProducts(bizKey, list.filter(p=>!remove.has(p.id)), {label:'Removed duplicate products', side});
+      const tid = _lastTrashId; remove.forEach(id=>pvs.selected.delete(id)); undoToast(remove.size+' duplicate product(s) deleted', tid); renderProductsView(bizKey, side);
+    });
+  };
+  document.getElementById('btnMemoShow').onclick = ()=>{
+    if(pvs.selected.size===0){ toast('Tick the products first (the boxes on the left)','danger'); return; }
+    confirmDialog(`Show only the ${pvs.selected.size} selected product(s) in Memo Add Entry?`, 'All other products stay in Product Details but are hidden from the memo product list. Old memos do not change. "Show All in Memo" brings them back.', ()=>{
+      const list = getProducts(bizKey, side).map(p=>{ const r = {...p}; if(pvs.selected.has(p.id)) delete r.hideInMemo; else r.hideInMemo = true; return r; });
+      saveProducts(bizKey, list, {side, silent:true});
+      auditAdd([{act:'edit', biz:bizKey, txt:`Memo product list: only ${pvs.selected.size} selected product(s) shown${side==='target'?' [Sales Target list]':''}`}]);
+      toast('Memo Add Entry now shows only the '+pvs.selected.size+' selected product(s)'); renderProductsView(bizKey, side);
+    });
+  };
+  document.getElementById('btnMemoAll').onclick = ()=>{
+    const list = getProducts(bizKey, side);
+    if(!list.some(p=>p.hideInMemo)){ toast('All products are already shown in memos'); return; }
+    saveProducts(bizKey, list.map(p=>{ const r = {...p}; delete r.hideInMemo; return r; }), {side, silent:true});
+    auditAdd([{act:'edit', biz:bizKey, txt:`Memo product list: all products shown${side==='target'?' [Sales Target list]':''}`}]);
+    toast('All products are shown in Memo Add Entry again'); renderProductsView(bizKey, side);
+  };
   document.getElementById('btnDeleteSel').onclick = ()=>{
     if(pvs.selected.size===0){ toast('No rows selected','danger'); return; }
     confirmDialog(`Delete ${pvs.selected.size} selected product(s)?`, 'They move to the Recycle Bin, where you can restore them.', ()=>{
